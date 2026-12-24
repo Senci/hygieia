@@ -297,13 +297,17 @@ def test_identical_copies_in_one_folder_are_not_ambiguous(home, findings):
 
 
 @pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX permissions")
-def test_unreadable_profile_is_reported(home, findings):
+def test_unreadable_files_are_reported(home, findings):
     home.write("SOUL.md", "x", "locked")
+    home.write("memories/USER.md", "x").chmod(0)
     home.path("locked").chmod(0)
     try:
-        assert findings()["check-failed"][0]["profile"] == "locked"
+        found = findings()
     finally:
         home.path("locked").chmod(0o700)
+    assert list(found) == ["unreadable"]
+    where = {(item["profile"], item["where"]) for item in found["unreadable"]}
+    assert where == {("locked", "."), ("default", "memories/USER.md")}
 
 
 def test_many_statements_stay_fast(home, run):

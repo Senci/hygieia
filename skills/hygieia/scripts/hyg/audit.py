@@ -76,6 +76,17 @@ def listing(names: list[str], limit: int = 8) -> str:
     return ", ".join(names[:limit]) + (f" and {rest} more" if rest > 0 else "")
 
 
+def check_access(p: Profile) -> Iterator[Finding]:
+    """An unreadable file must not look like a healthy one."""
+    for path in (p.path, *(p.path / label for label in (SOUL, MEMORY, USER))):
+        if os.path.lexists(path) and not os.access(path, os.R_OK):
+            where = "." if path == p.path else path.relative_to(p.path).as_posix()
+            yield Finding(
+                "medium", "unreadable", p.name, where, "could not be read, so it was not checked",
+                "Run Hygieia as the user who owns this profile, or fix the permissions.",
+            )  # fmt: skip
+
+
 def check_config(p: Profile) -> Iterator[Finding]:
     where = "config.yaml"
     if p.config_error:
@@ -315,11 +326,22 @@ def check_across(profiles: list[Profile]) -> Iterator[Finding]:
         )  # fmt: skip
 
 
-CHECKS = (check_config, check_permissions, check_instructions, check_statements, check_skills)
+CHECKS = (
+    check_access,
+    check_config,
+    check_permissions,
+    check_instructions,
+    check_statements,
+    check_skills,
+)
 
 
 def audit(profiles: list[Profile], provider_checks=()) -> list[Finding]:
-    jobs = [(check, p, p.name) for p in profiles for check in (*CHECKS, *provider_checks)]
+    jobs = []
+    for p in profiles:
+        open_to_us = os.access(p.path, os.R_OK | os.X_OK)
+        checks = (*CHECKS, *provider_checks) if open_to_us else (check_access,)
+        jobs += [(check, p, p.name) for check in checks]
     found = []
     for check, subject, name in [*jobs, (check_across, profiles, "all")]:
         try:

@@ -34,6 +34,7 @@ SECRET_TEXT = re.compile(
     r"|xox[abprs]-[\w-]{20,}|AIza[\w-]{35}|\d{8,10}:[\w-]{35})\b"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer [\w.~+/-]{16,}|://[^\s/:@]+:[^\s/:@$]{6,}@"
 )
+NO_SECRET = re.compile(r"(?:no-key-required|not-needed|lm-studio|dummy[\w-]*)$", re.IGNORECASE)
 ENV_REF = re.compile(r"\$\{(\w+)\}")
 LOCAL_PATH = re.compile(
     r"(?<![\w/.:~$}>-])(?:~/|/(?:home|Users)/[^\s/]+/|/(?:etc|opt|srv|mnt|media|run|var|usr)/)"
@@ -109,10 +110,11 @@ def check_config(p: Profile) -> Iterator[Finding]:
     for key, value in leaves(p.user_config):
         text = " ".join(strings(value))
         named = SECRET_KEY.search(key) and len(text) >= 8 and "${" not in text
-        if named or SECRET_TEXT.search(text):
+        if (named and not NO_SECRET.match(text)) or SECRET_TEXT.search(text):
             yield Finding(
                 "high", "config-secret", p.name, f"{where}: {key}", "plaintext credential",
-                "Move the value to .env and refer to it as ${NAME}.",
+                "Move the value to .env, refer to it as ${NAME}, and replace the credential: old "
+                "copies stay in backups/config.",
             )  # fmt: skip
         for name in ENV_REF.findall(text):
             if p.variable(name) is None:
@@ -129,8 +131,8 @@ def check_config(p: Profile) -> Iterator[Finding]:
 
 
 def check_permissions(p: Profile) -> Iterator[Finding]:
-    if os.name != "posix":
-        return
+    if os.name != "posix" or not p.path.stat().st_mode & (stat.S_IXGRP | stat.S_IXOTH):
+        return  # nobody else can get into this folder
     for path in sorted([*p.path.glob(".env*"), p.path / "auth.json"]):
         if path.suffix in (".lock", ".example") or not path.is_file():
             continue
@@ -142,6 +144,13 @@ def check_permissions(p: Profile) -> Iterator[Finding]:
 
 
 def check_instructions(p: Profile) -> Iterator[Finding]:
+    for label, key in ((MEMORY, "memory.memory_enabled"), (USER, "memory.user_profile_enabled")):
+        if not p.get(key, True) and (size := len(read_text(p.path / label).strip())):
+            yield Finding(
+                "info", "memory-switched-off", p.name, label,
+                f"{size:,} characters that the model never sees, because {key} is off",
+                "Ignore this if intended.",
+            )  # fmt: skip
     cap = p.limit("context_file_max_chars", 0)
     for source in p.sources:
         for number, line in enumerate(source.text.splitlines(), 1):
@@ -155,8 +164,9 @@ def check_instructions(p: Profile) -> Iterator[Finding]:
             if missing := dead_paths(text):
                 yield Finding(
                     "low", "path-missing", p.name, f"{source.label}:{number}",
-                    "refers to a path that is not on this machine",
-                    "Update or remove the statement.", key=" ".join([source.label, *missing]),
+                    f"path {', '.join(map(str, missing))} in this statement is not on this machine",
+                    "Update or remove the statement.",
+                    key=" ".join([source.label, *missing.values()]),
                 )  # fmt: skip
         if source.label in MEMORY_LIMITS:
             yield from check_memory_size(p, source)
@@ -178,7 +188,9 @@ def check_instructions(p: Profile) -> Iterator[Finding]:
             )  # fmt: skip
 
 
-def dead_paths(text: str) -> list[str]:
+def dead_paths(text: str) -> dict[int, str]:
+    """Missing local paths by their position in the text, counted from 1."""
+
     def missing(value: str) -> bool:
         path = Path(os.path.expanduser(value))
         try:
@@ -187,9 +199,14 @@ def dead_paths(text: str) -> list[str]:
         except (OSError, ValueError):
             return False
 
-    found = dict.fromkeys(match.rstrip(".:!?") for match in LOCAL_PATH.findall(text))
+    # "app.py:12" and "notes.md#top" point into a file.
+    found = [re.sub(r"(?::\d+)+$|#.*", "", m.rstrip(".:!?")) for m in LOCAL_PATH.findall(text)]
     # Placeholders and patterns such as ~/<name>, /home/$USER or *.conf name no single path.
-    return [path for path in found if not set(path) & set("<>{}$*…") and missing(path)]
+    return {
+        number: path
+        for number, path in enumerate(found, 1)
+        if not set(path) & set("<>{}$*…") and "YYYY" not in path and missing(path)
+    }
 
 
 def check_memory_size(p: Profile, source: Source) -> Iterator[Finding]:
@@ -232,7 +249,8 @@ def check_statements(p: Profile) -> Iterator[Finding]:
     for group in groups:
         yield Finding(
             "medium", "duplicate-statement", p.name, ", ".join(units[i][0] for i in sorted(group)),
-            f"{len(group)} statements say nearly the same thing", "Keep one.",
+            f"{len(group)} statements with nearly the same wording",
+            "Keep one if they agree. If they differ in meaning, find out which is right.",
             key="\0".join(sorted(units[i][1] for i in group)),
         )  # fmt: skip
 

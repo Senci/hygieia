@@ -56,16 +56,17 @@ The plan format is in [optimize.md](skills/hygieia/references/optimize.md).
 
 ## Scheduled reviews
 
-Nothing is scheduled until you run `schedule --yes`. It creates two native Hermes cron jobs:
+Nothing is scheduled until you run `schedule --yes`. It creates two native Hermes cron jobs, which run while
+the Hermes gateway runs:
 
-- **Weekly hygiene** runs the audit without a model, so it costs no tokens. It reports only new findings
-  and stays silent otherwise. It also tells you when the Hermes version changed, so you can ask for the
+- **Weekly hygiene** runs the audit without a model, so it costs no tokens. The first report lists everything,
+  later ones only new findings, and otherwise it stays silent. It also tells you when the Hermes version changed, so you can ask for the
   upgrade check.
 - **Monthly research** starts an agent that compares your setup with current documentation and reports at
   most five suggestions. It is instructed to change nothing, and it uses tokens.
 
 ```bash
-hermes config set skills.config.hygieia.weekly "0 7 * * 5"   # any cron expression
+hermes config set skills.config.hygieia.weekly "0 7 * * 5"   # five-field cron expression
 hermes config set skills.config.hygieia.monthly ""           # empty turns a job off
 hermes config set skills.config.hygieia.deliver telegram     # default: local
 ```
@@ -82,9 +83,13 @@ changing a setting. It creates, edits or removes the jobs to match.
   the script keeps only variable names, and it never opens `auth.json`. Previews of `apply` do show the
   text that would change.
 - `apply`, `rollback` and `schedule` preview by default.
-- A plan changes one profile, completely or not at all. Applying it twice has no further effect.
+- A plan changes one profile. If a step fails, the earlier ones are undone. Applying a plan twice has no
+  further effect.
 - Every change stores a private backup first. Rollback restores files byte for byte, including
-  `config.yaml`, and refuses if you edited them later.
+  `config.yaml`, and refuses if you edited them later. Backups keep the text you removed, also in
+  `hermes profile export` and clones. Delete a folder in `hygieia/changes/` to purge it.
+- If another session edits a file during `apply`, that edit is kept, and Hygieia tells you what it could
+  not undo.
 - `apply` can edit `SOUL.md`, the two memory files, and a fixed list of settings that trade cost, speed
   and context. Credentials, approvals, security settings, endpoints, hooks, plugins, MCP servers, the main
   model, managed keys and symlinked files are refused.

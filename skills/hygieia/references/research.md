@@ -5,8 +5,8 @@ is a good result. In a scheduled run, only report. Such a run also sees its own 
 repeat items from it unless something about them changed.
 
 1. **Get the setup.** Run `audit --json`. Note the Hermes version (`hermes --version`), and each
-   profile's provider and model. Read each profile's `SOUL.md` and project context files, because the
-   audit output doesn't include their text.
+   profile's provider and model. Read each profile's `SOUL.md` and project context files (in the
+   folder from `hermes -p NAME config get terminal.cwd`), because the audit output doesn't include their text.
 2. **Read primary sources**, only for what is in use:
    - Hermes: https://hermes-agent.nousresearch.com/docs/llms.txt, then the pages it links, and
      https://github.com/NousResearch/hermes-agent/releases

@@ -11,6 +11,7 @@ import argparse
 import json
 import re
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
@@ -23,7 +24,10 @@ sys.dont_write_bytecode = True  # leave no __pycache__ in the installed skill
 try:
     import ruamel.yaml  # noqa: F401
 except ImportError:
-    sys.exit("Hygieia needs ruamel.yaml. Run it with Hermes' Python, which includes it.")
+    sys.exit(
+        "Hygieia needs ruamel.yaml. Use Hermes' own Python, on a standard install "
+        "HERMES_HOME/installs/*/environments/*/venv/bin/python, or: pip install ruamel.yaml"
+    )
 
 from hyg import audit, changes, home, schedule  # noqa: E402
 from hyg.providers import PROVIDER_CHECKS  # noqa: E402
@@ -39,7 +43,7 @@ def render(findings: list[audit.Finding]) -> str:
 
 
 def render_overview(rows: list[dict]) -> str:
-    lines = ["Profile, route and characters in every prompt:"]
+    lines = ["Profile, route and always-loaded characters (for tool schemas: hermes prompt-size):"]
     for row in rows:
         chars = ", ".join(f"{key} {value:,}" for key, value in row["chars"].items())
         route = f"{row['provider'] or 'auto'} / {row['model'] or 'default'}"
@@ -106,11 +110,11 @@ def run_audit(args, active: home.Profile, profiles: list[home.Profile]) -> str:
 
 
 def run_apply(args, active: home.Profile, profiles: list[home.Profile]) -> str:
-    source = sys.stdin.read() if args.plan == "-" else home.read_text(Path(args.plan))
     try:
-        plan = json.loads(source)
-    except ValueError:
-        raise changes.ChangeError(f"{args.plan} is not a readable JSON file") from None
+        source = sys.stdin.buffer.read() if args.plan == "-" else Path(args.plan).read_bytes()
+        plan = json.loads(source.decode("utf-8-sig"))
+    except (OSError, ValueError):
+        raise changes.ChangeError(f"{args.plan} is not a readable UTF-8 JSON file") from None
     prepared = changes.prepare(profiles, plan)
     if prepared.applied_as:
         return f"Already applied as {prepared.applied_as}. Nothing to do."
@@ -120,7 +124,7 @@ def run_apply(args, active: home.Profile, profiles: list[home.Profile]) -> str:
     if not args.yes:
         return f"{text}\nPreview only. Add --yes."
     change_id = changes.apply(prepared)
-    return f"{text}\nApplied as {change_id}. Undo: rollback {change_id} --yes"
+    return f"{text}\nApplied as {change_id}. To undo it, preview: rollback {change_id}"
 
 
 def run_rollback(args, active: home.Profile, profiles: list[home.Profile]) -> str:
@@ -183,4 +187,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    for name in ("SIGTERM", "SIGHUP"):  # let a timeout or closed terminal undo, like Ctrl+C
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda number, _: sys.exit(128 + number))
     sys.exit(main())

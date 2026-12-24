@@ -17,7 +17,8 @@ SCRIPT = Path(__file__).resolve().parents[1] / "hygieia.py"
 WRAPPER = "hygieia-weekly.py"
 MONTHLY_PROMPT = (
     "Use the hygieia skill to do its monthly research review, following references/research.md. "
-    "Only report; change nothing. If nothing is worth changing, reply with only [SILENT]."
+    "Only report; change nothing. Reply with only [SILENT] if you could read every source and "
+    "nothing is worth changing. If a source failed, say which."
 )
 DEFAULTS = {"weekly": "0 9 * * 1", "monthly": "0 10 1 * *", "deliver": "local"}
 
@@ -27,23 +28,26 @@ def settings(profile: Profile) -> dict[str, str]:
     configured = profile.get("skills.config.hygieia", {})
     configured = configured if isinstance(configured, dict) else {}
     values = {key: configured.get(key, default) for key, default in DEFAULTS.items()}
-    return {key: str(value or "").strip() for key, value in values.items()}
+    values = {key: str(value or "").strip() for key, value in values.items()}
+    for key in ("weekly", "monthly"):
+        if values[key] and len(values[key].split()) != 5:
+            raise ChangeError(f"skills.config.hygieia.{key} must be a cron expression or empty")
+    return values
 
 
-def existing_jobs(profile: Profile) -> dict[str, dict]:
-    """Hygieia's jobs by name. Refuses to guess, because a miss would create duplicates."""
+def existing_jobs(profile: Profile) -> list[dict]:
+    """All cron jobs. Refuses to guess, because a miss would create duplicates."""
     path = profile.path / "cron" / "jobs.json"
     if not path.exists():
-        return {}
+        return []
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
         jobs = data.get("jobs", []) if isinstance(data, dict) else data
         if isinstance(jobs, dict):  # Hermes also accepts a mapping by ID
             jobs = [{"id": key, **job} for key, job in jobs.items() if isinstance(job, dict)]
-        named = {job["name"]: job for job in jobs if isinstance(job, dict) and job.get("name")}
+        return [job for job in jobs if isinstance(job, dict) and job.get("id")]
     except (OSError, ValueError, TypeError):
         raise ChangeError("cron/jobs.json is unreadable; run `hermes cron doctor`") from None
-    return {name: job for name, job in named.items() if str(name).startswith("hygieia-")}
 
 
 def wrapper(profile: Profile) -> str:
@@ -66,10 +70,12 @@ def plan(profile: Profile) -> list[list[str]]:
         # Continuity shows each run its previous report, so it does not repeat itself.
         ("monthly", MONTHLY_PROMPT, ["--skill", "hygieia", "--continuity"]),
     ):
-        name, expression, job = f"hygieia-{kind}", wanted[kind], jobs.get(f"hygieia-{kind}")
-        if job and not expression:
-            commands.append(["cron", "remove", job["id"]])
-        elif job:
+        name, expression = f"hygieia-{kind}", wanted[kind]
+        found = [job for job in jobs if job.get("name") == name]
+        keep = 1 if expression else 0
+        commands += [["cron", "remove", job["id"]] for job in found[keep:]]
+        if found and expression:
+            job = found[0]
             schedule = job.get("schedule")
             current = schedule.get("expr") if isinstance(schedule, dict) else schedule
             state = (current, job.get("deliver"), job.get("prompt") or "")
@@ -89,21 +95,28 @@ def schedule(profile: Profile, confirm: bool) -> str:
     script = profile.path / "scripts" / WRAPPER
     needs_script = bool(settings(profile)["weekly"])
     stale = needs_script and read_text(script) != wrapper(profile)
+    names = {"hygieia-weekly", "hygieia-monthly"}
+    mine = [job for job in existing_jobs(profile) if job.get("name") in names]
+    paused = [f"{job['name']} is paused." for job in mine if job.get("enabled") is False]
     if not commands and not stale and needs_script == script.exists():
-        return "Scheduled jobs already match the settings."
+        return "\n".join(["Scheduled jobs already match the settings.", *paused])
     shown = [shlex.join(["hermes", "-p", profile.name, *command]) for command in commands]
     if stale:
         shown.insert(0, f"write {script}")
     elif script.exists() and not needs_script:
         shown.append(f"delete {script}")
     if not confirm:
-        return "\n".join(["Would run:", *shown, "Preview only. Add --yes."])
+        return "\n".join(["Would run:", *shown, *paused, "Preview only. Add --yes."])
     confirm_native_target(profile)
     if stale:
         script.parent.mkdir(exist_ok=True)
         write(script, wrapper(profile))
-    for command in commands:
-        run_hermes(profile, *command)
+    for number, command in enumerate(commands):
+        try:
+            run_hermes(profile, *command)
+        except ChangeError as exc:
+            done = shown[: number + stale] or ["nothing"]
+            raise ChangeError("\n".join([str(exc), "Already done:", *done])) from None
     if not needs_script:
         script.unlink(missing_ok=True)
-    return "\n".join(["Done:", *shown])
+    return "\n".join(["Done:", *shown, *paused])

@@ -80,3 +80,30 @@ def test_an_outdated_monthly_prompt_is_updated(home, run, hermes):
     assert "cron edit" in run("schedule", "--yes")[1]
     assert "Do anything" not in path.read_text()
     assert "already match" in run("schedule")[1]
+
+
+def test_only_cron_expressions_are_accepted(home, run, hermes):
+    settings(home, monthly="every 30d")
+    assert "must be a cron expression" in run("schedule", "--yes")[2]
+    assert hermes.calls == []
+
+
+def test_a_failure_names_what_was_already_done(home, run, hermes):
+    hermes.fail_on = "hygieia-monthly"
+    code, _, err = run("schedule", "--yes")
+    assert code == 1 and "Already done:" in err and "--name hygieia-weekly" in err
+
+
+def test_extra_and_paused_jobs(home, run, hermes):
+    run("schedule", "--yes")
+    path = home.root / "cron" / "jobs.json"
+    listed = json.loads(path.read_text())["jobs"]
+    copies = [{**job, "id": f"{job['id']}2"} for job in listed]
+    listed[0]["enabled"] = False
+    path.write_text(json.dumps({"jobs": listed + copies}))
+    out = run("schedule", "--yes")[1]
+    assert out.count("cron remove") == 2 and "hygieia-weekly is paused" in out
+    assert "is paused" in run("schedule")[1]
+    settings(home, weekly="", monthly="")
+    run("schedule", "--yes")
+    assert jobs(home) == {}

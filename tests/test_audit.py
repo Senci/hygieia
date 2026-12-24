@@ -70,12 +70,24 @@ def test_unset_variable(home, findings):
 def test_readable_secret_files(home, findings):
     home.write(".env", "A=1").chmod(0o644)
     home.write("auth.json", "{}").chmod(0o600)
+    home.root.chmod(0o755)
     assert [f["where"] for f in findings()["secrets-readable"]] == [".env"]
+    home.root.chmod(0o700)  # others cannot enter the folder at all
+    assert findings() == {}
 
 
-def test_missing_paths_are_located_but_not_quoted(home, run, findings):
-    home.write("memories/USER.md", "Likes tea.\n§\nLetters are in ~/private/letters.")
-    assert findings()["path-missing"][0]["where"] == "memories/USER.md:3"
+def test_placeholder_keys_are_not_credentials(home, findings):
+    for value in ("no-key-required", "lm-studio", "dummy-lm-api-key"):
+        home.config({"model": {"api_key": value}})
+        assert findings() == {}
+
+
+def test_missing_paths_are_located_but_not_quoted(home, run, findings, tmp_path):
+    (tmp_path / "user").mkdir()
+    text = "Likes tea.\n§\nNot in ~ but in ~/. or ~/private/letters."
+    home.write("memories/USER.md", text)
+    (found,) = findings()["path-missing"]
+    assert found["where"] == "memories/USER.md:3" and found["message"].startswith("path 2 ")
     assert "letters" not in run("audit")[1] + run("audit", "--json")[1] + run("audit", "--new")[1]
 
 
@@ -90,10 +102,14 @@ def test_missing_paths_are_located_but_not_quoted(home, run, findings):
         "/etc/*.conf",
         "/home/nobody/app.{{py,pyc}}",
         "the /home/feed route",
+        "{real}/notes.py:12",
+        "{real}/notes.py#top",
+        "/home/nobody/journal/YYYY-MM-DD.md",
     ],
 )
 def test_text_that_names_no_missing_path(home, findings, tmp_path, text):
     (tmp_path / "Application Support" / "x").mkdir(parents=True)
+    (tmp_path / "notes.py").touch()
     home.write("SOUL.md", f"Look at {text.format(real=tmp_path)} first.\n")
     assert findings() == {}
 
@@ -125,7 +141,7 @@ def test_custom_memory_limit_and_disabled_memory(home, findings):
     home.config({"memory": {"user_char_limit": 5000}})
     assert findings() == {}
     home.config({"memory": {"user_profile_enabled": False}})
-    assert findings() == {}
+    assert list(findings()) == ["memory-switched-off"]
 
 
 def test_repeated_statements_form_one_group(home, findings):

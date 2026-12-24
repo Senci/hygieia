@@ -26,12 +26,13 @@ the skill, check that it loads, and only then remove the original with `apply`.
   A missing path may be an unmounted drive.
 - **Prompt style:** change wording only for a behavior the user has actually seen. Working prompts
   don't need a rewrite because a new model came out.
-- **Skills:** the trigger must fit in the first 60 characters of the description. Merge skills that
+- **Skills:** the trigger must fit in the part of the description the model sees, 60 characters unless
+  `skills.index_desc_limit` is higher. Merge skills that
   serve the same trigger. Disable a skill only if the user agrees they don't need it.
 
 ## Plan format
 
-One plan changes one profile. Save it outside the Hermes home, for example in the scratch directory.
+One plan changes one profile. Save it in a scratch or temporary directory.
 
 ```json
 {
@@ -48,7 +49,8 @@ One plan changes one profile. Save it outside the Hermes home, for example in th
 - Every change needs `old`, `new` and `reason`. The reason appears in the change list, so keep private
   details out of it.
 - In a file, `old` must match exactly once. For identical entries, include neighboring text.
-- To remove a memory entry, replace its full text with `""`. Separators are cleaned up.
+- To remove a memory entry, replace its full text with `""`. Separators are cleaned up. To remove a line
+  from `SOUL.md`, include its line break in `old`.
 - For a setting, `old` is the value in the profile's `config.yaml`, or `null` if it isn't there. `new`
   set to `null` removes it, so the default applies.
 - A list such as `skills.disabled` is replaced as a whole. Start from the current one.
@@ -60,7 +62,7 @@ One plan changes one profile. Save it outside the Hermes home, for example in th
 ## Measuring
 
 Run `hermes -p NAME prompt-size --json` before and after, and compare `system_prompt.bytes`,
-`skills_index.bytes` and `tools.json_bytes`. Tool schemas are often the largest part; toolsets the
-profile never uses are the cheapest thing to turn off (`hermes tools`). For quality, try two or three
-of the user's real requests in a new session. A smaller prompt that behaves worse is not an
-improvement: roll it back.
+`skills_index.bytes` and `tools.json_bytes`. Turning off toolsets the profile never uses often saves more
+than all text edits together: `hermes -p NAME tools list`, then `tools disable NAME` (undo: `tools enable`).
+For quality, try two or three of the user's real requests in a new session. If a smaller prompt behaves
+worse, roll it back.

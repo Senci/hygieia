@@ -30,6 +30,7 @@ CONFIG = "config.yaml"
 EDITABLE = (SOUL, MEMORY, USER)
 # Settings that only trade cost, speed and context. Anything that grants access, runs code, names
 # an endpoint or picks the main model is left to the user, so new Hermes settings start out refused.
+UNTOUCHABLE = "auxiliary.approval."  # this model decides whether flagged commands may run
 TUNABLE = (
     "agent.max_turns",
     "agent.reasoning_effort",
@@ -41,7 +42,9 @@ TUNABLE = (
     "context_file_max_chars",
     "credential_pool_strategies.*",
     "cron.model",
-    "curator.*",
+    "curator.enabled",
+    "curator.interval_hours",
+    "curator.min_idle_hours",
     "delegation.max_iterations",
     "delegation.model",
     "delegation.provider",
@@ -112,14 +115,25 @@ def prepare(profiles: list[Profile], plan: Any) -> Prepared:
         kind = "file" if "file" in keys else "config"
         if keys != {kind, "old", "new", "reason"} or not isinstance(change[kind], str):
             raise ChangeError(f"change {number}: needs file or config, and old, new and reason")
+        reason = change["reason"]
+        if not isinstance(reason, str) or not reason.strip() or not reason.isprintable():
+            raise ChangeError(f"change {number}: reason must be one line of text")
         steps.append([kind, change[kind], change["old"], change["new"]])
-        summary.append({"what": change[kind], "reason": str(change["reason"])})
+        summary.append({"what": change[kind], "reason": reason})
     prepared = Prepared(profile, digest(json.dumps(steps, sort_keys=True)), summary)
     for _, _, record in history([profile]):
-        same = (record["status"], record.get("plan")) == ("applied", prepared.plan)
-        if same and not drift(profile, record):
+        if record.get("plan") != prepared.plan or record["status"] in ("undone", "rolled back"):
+            continue
+        states = [(k, current(profile, k), state) for k, state in record["files"].items()]
+        if record["status"] == "applied" and all(now == v.get("after") for _, now, v in states):
             prepared.applied_as = record["id"]
             return prepared
+        # Settings carry their expected old value. Text does not: it may match a second time.
+        if edited := [k for k, now, state in states if k != CONFIG and now != state["before"]]:
+            raise ChangeError(
+                f"this plan already ran as {record['id']}, and {', '.join(edited)} changed since. "
+                "Make a new plan for what is still missing"
+            )
     for number, (kind, name, old, new) in enumerate(steps, 1):
         try:
             (prepare_edit if kind == "file" else prepare_config)(prepared, name, old, new)
@@ -156,7 +170,8 @@ def prepare_edit(prepared: Prepared, label: str, old: Any, new: Any) -> None:
 def prepare_config(prepared: Prepared, key: str, old: Any, new: Any) -> None:
     profile = prepared.profile
     same_depth = (pattern for pattern in TUNABLE if pattern.count(".") == key.count("."))
-    if not any(fnmatchcase(key, pattern) for pattern in same_depth):
+    allowed = any(fnmatchcase(key, pattern) for pattern in same_depth)
+    if not allowed or key.startswith(UNTOUCHABLE):
         raise ChangeError(f"{key}: is not a setting Hygieia tunes; the user can set it themselves")
     items = new if isinstance(new, list) else [new]
     if new is not None and not all(isinstance(item, (str, int, float)) for item in items):
@@ -168,11 +183,14 @@ def prepare_config(prepared: Prepared, key: str, old: Any, new: Any) -> None:
         raise ChangeError(f"{key}: is pinned by managed scope")
     if any(key == other for other, _, _ in prepared.config):
         raise ChangeError(f"{key}: is listed twice")
-    current = lookup(profile.user_config, key)
-    if current == new:
+    section, _, leaf = key.rpartition(".")
+    if leaf == "provider" and lookup(profile.user_config, f"{section}.base_url"):
+        raise ChangeError(f"{key}: requests would still go to {section}.base_url")
+    value = lookup(profile.user_config, key)
+    if value == new:
         prepared.skipped.append(f"{key}: already set")
-    elif current != old:
-        raise ChangeError(f"{key}: is {show(current)} now, but the plan expects {show(old)}")
+    elif value != old:
+        raise ChangeError(f"{key}: is {show(value)} now, but the plan expects {show(old)}")
     else:
         prepared.config.append((key, old, new))
 
@@ -183,12 +201,22 @@ def show(value: Any) -> str:
     return "a section" if isinstance(value, dict) else json.dumps(value, ensure_ascii=False)
 
 
+def diff(label: str, old: str, new: str) -> list[str]:
+    """What changes in a file. For the config only the settings, as nearby lines may be secret."""
+    if label == CONFIG:
+        a, b = settings(old), settings(new)
+        keys = sorted(key for key in {*a, *b} if a.get(key) != b.get(key))
+        return [f"config {key}: {show(a.get(key))} -> {show(b.get(key))}" for key in keys]
+    lines = old.splitlines(), new.splitlines()
+    return list(difflib.unified_diff(*lines, label, label, lineterm="", n=1))
+
+
 def preview(prepared: Prepared) -> str:
     lines = [f"Profile {prepared.profile.name}"]
     lines += [f"config {key}: {show(old)} -> {show(new)}" for key, old, new in prepared.config]
     for label, (old, new) in prepared.files.items():
-        before, after = old.splitlines(), new.splitlines()
-        lines += difflib.unified_diff(before, after, label, label, lineterm="", n=1)
+        lines += diff(label, old, new)
+    lines += [f"why    {change['what']}: {change['reason']}" for change in prepared.summary]
     return "\n".join(lines + [f"skip   {item}" for item in prepared.skipped])
 
 
@@ -258,6 +286,8 @@ def write(path: Path, text: str, mode: int = 0o600) -> None:
     try:
         with os.fdopen(handle, "wb") as stream:
             stream.write(text.encode())
+            stream.flush()
+            os.fsync(stream.fileno())
         os.chmod(temporary, mode)
         os.replace(temporary, path)
     except BaseException:
@@ -300,7 +330,6 @@ def apply(prepared: Prepared) -> str:
     for label, text in before.items():
         write(backup(folder, label), text)
     record = {
-        "id": f"{profile.name}-{stamp}",
         "time": now.astimezone().isoformat(timespec="seconds"),
         "status": "applying",
         "plan": prepared.plan,
@@ -309,21 +338,25 @@ def apply(prepared: Prepared) -> str:
     }
     save(folder, record)
 
-    def written(label: str) -> None:
-        record["files"][label]["after"] = digest(load(profile.path / label))
+    def written(label: str, text: str | None) -> None:
+        record["files"][label]["after"] = None if text is None else digest(text)
         save(folder, record)
 
     try:
-        for key, _, new in prepared.config:
-            set_config(profile, key, new, lambda: written(CONFIG))
+        for key, old, new in prepared.config:
+            set_config(profile, key, old, new, lambda text: written(CONFIG, text))
         for label, (old, new) in prepared.files.items():
-            replace(target(profile, label), new, digest(old))
-            written(label)
+            written(label, new)  # recorded first, so that a crash in between can be undone
+            try:
+                replace(target(profile, label), new, digest(old))
+            except ChangeError:
+                del record["files"][label]["after"]  # not written, so not ours to restore
+                raise
     except BaseException as exc:
         problems = restore(profile, folder, record)
         record["status"] = "failed" if problems else "undone"
         save(folder, record)
-        if not isinstance(exc, Exception):  # Ctrl+C
+        if not isinstance(exc, Exception):  # Ctrl+C, or the terminal tool's timeout
             raise
         outcome = "This plan changed nothing"
         if problems:
@@ -331,37 +364,49 @@ def apply(prepared: Prepared) -> str:
         raise ChangeError(f"{exc}. {outcome}") from None
     record["status"] = "applied"
     save(folder, record)
-    return record["id"]
+    return f"{profile.name}-{stamp}"
 
 
-def set_config(profile: Profile, key: str, new: Any, written: Callable[[], None]) -> None:
+def set_config(
+    profile: Profile, key: str, old: Any, new: Any, written: Callable[[str | None], None]
+) -> None:
     """Change one setting through Hermes, then confirm that nothing else changed with it."""
     path = target(profile, CONFIG)
-    expected = settings(load(path))
+    original = load(path)
+    if lookup(parse_yaml(original), key) != old:
+        raise ChangeError(f"{key}: changed in the meantime")
+    expected = settings(original)
     expected.pop(key, None)
     if new is not None:
         expected[key] = new
     text = new if isinstance(new, str) else json.dumps(new, ensure_ascii=False)
+    written(None)  # unknown until checked: the file may also receive someone else's edit
     try:
         run_hermes(profile, "config", *(["unset", key] if new is None else ["set", key, text]))
     finally:
-        written()
-    stored = settings(load(path))
-    differing = [k for k in {*stored, *expected} if stored.get(k) != expected.get(k)]
-    if differing:
-        raise ChangeError(f"{key}: Hermes stored something else in {', '.join(sorted(differing))}")
+        result = load(path)
+        stored = settings(result)
+        others = {k for k in {*stored, *expected} if stored.get(k) != expected.get(k)} - {key}
+        if not others:
+            written(result)
+    if others:
+        names = ", ".join(sorted(others))
+        raise ChangeError(f"{names} changed too, through Hermes or another session")
+    if lookup(parse_yaml(result), key) != new:
+        raise ChangeError(f"{key}: Hermes stored something else")
 
 
 def restore(profile: Profile, folder: Path, record: dict) -> list[str]:
     """Put back each file that this change wrote. Returns those that could not be."""
     problems = []
     for label, state in record["files"].items():
-        if state.get("after") in (None, state["before"]):
+        if "after" not in state or current(profile, label) == state["before"]:
             continue
         try:
-            path = target(profile, label)
-            if digest(load(path)) != state["before"]:
-                replace(path, load(backup(folder, label)), state["after"])
+            original = load(backup(folder, label))
+            if state["after"] is None or digest(original) != state["before"]:
+                raise ChangeError(f"{label}: cannot be restored safely")
+            replace(target(profile, label), original, state["after"])
         except (OSError, ChangeError):
             problems.append(label)
     return problems
@@ -376,31 +421,28 @@ def history(profiles: list[Profile]) -> list[tuple[Profile, Path, dict]]:
                 record = json.loads((path / "change.json").read_text(encoding="utf-8"))
                 usable = all(state["before"] for state in record["files"].values())
                 usable = usable and all(c["what"] and "reason" in c for c in record["changes"])
-                usable = usable and {"id", "status", "time"} <= set(record)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                usable = usable and {"status", "time"} <= set(record)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
                 usable = False
             if not usable:
-                record = {"id": f"{profile.name}-{path.name}", "status": "damaged"}
-                record |= {"time": "", "changes": [], "files": {}}
+                record = {"status": "damaged", "time": "", "changes": [], "files": {}}
+            # From the location, because a cloned profile brings along copies of these records.
+            record["id"] = f"{profile.name}-{path.name}"
             found.append((profile, path, record))
     return found
 
 
-def drift(profile: Profile, record: dict) -> list[str]:
-    """Files edited after the change was applied. Rolling back would lose those edits."""
-    changed = []
-    for label, state in record["files"].items():
-        try:
-            current = digest(load(target(profile, label)))
-        except (OSError, ChangeError):
-            current = "unreadable"
-        if current not in (state["before"], state.get("after")):
-            changed.append(label)
-    return changed
+def current(profile: Profile, label: str) -> str:
+    """Digest of a file as it is now."""
+    try:
+        return digest(load(target(profile, label)))
+    except (OSError, ChangeError):
+        return "unreadable"
 
 
 def rollback(profiles: list[Profile], change_id: str, confirm: bool) -> str:
-    match = next((entry for entry in history(profiles) if entry[2]["id"] == change_id), None)
+    entries = history(profiles)
+    match = next((entry for entry in entries if entry[2]["id"] == change_id), None)
     if match is None:
         raise ChangeError(f"no change {change_id!r} in scope")
     profile, folder, record = match
@@ -408,16 +450,26 @@ def rollback(profiles: list[Profile], change_id: str, confirm: bool) -> str:
         return f"{change_id} is already {record['status']}."
     if record["status"] == "damaged":
         raise ChangeError(f"the record is damaged; originals: {folder}")
-    if changed := drift(profile, record):
-        raise ChangeError(
-            f"{', '.join(changed)} was edited since. Undo newer changes first, or make a new plan "
-            f"that restores only the affected text. Originals: {folder}"
-        )
-    names = ", ".join(record["files"])
+    changed = []
+    for label, state in record["files"].items():
+        if current(profile, label) not in (state["before"], state.get("after")):
+            changed.append(label)
+    if changed:
+        newer = [
+            other["id"]
+            for owner, _, other in entries[entries.index(match) + 1 :]
+            if owner is profile and other["status"] == "applied" and {*changed} & {*other["files"]}
+        ]
+        advice = f"Undo {', '.join(reversed(newer))} first" if newer else "Restore by a new plan"
+        cause = "was edited since" if record["status"] == "applied" else "is in an unknown state"
+        raise ChangeError(f"{', '.join(changed)} {cause}. {advice}. Originals: {folder}")
     if not confirm:
-        return f"Would restore in profile {profile.name}: {names}\nPreview only. Add --yes."
+        lines = [f"Would restore in profile {profile.name}:"]
+        for label in record["files"]:
+            lines += diff(label, load(target(profile, label)), load(backup(folder, label)))
+        return "\n".join([*lines, "Preview only. Add --yes."])
     if problems := restore(profile, folder, record):
         raise ChangeError(f"could not restore {', '.join(problems)}; originals: {folder}")
     record["status"] = "rolled back"
     save(folder, record)
-    return f"Restored in profile {profile.name}: {names}"
+    return f"Restored in profile {profile.name}: {', '.join(record['files'])}"

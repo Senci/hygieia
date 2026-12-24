@@ -23,7 +23,7 @@ Never copy or read Claude credential files. `claude auth status` shows the login
 - Past the plan limit it continues on paid extra usage and shows a notice. The plugin's `extra_usage`
   setting can ask first or stop instead.
 - With several logins keep the pool strategy `fill_first`: the prompt cache belongs to one account.
-- The CLI updates itself once per plugin version. `DISABLE_AUTOUPDATER=1` stops that.
+- The plugin runs `claude update` once per plugin version. `DISABLE_AUTOUPDATER=1` stops that.
 
 ## Prompting
 

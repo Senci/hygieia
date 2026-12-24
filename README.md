@@ -69,7 +69,7 @@ delete them.
 ## Use without an agent
 
 ```bash
-cd ~/hygieia/skills/hygieia/scripts           # needs ruamel.yaml, or use Hermes' Python
+cd ~/hygieia/skills/hygieia/scripts           # any Python 3.11+; it borrows ruamel.yaml from Hermes
 python3 hygieia.py audit                      # all profiles; or --profile NAME
 python3 hygieia.py audit --json > before.json # save it, and later see what changed: audit --since before.json
 python3 hygieia.py audit --cwd ~/my-project   # include that project's AGENTS.md or CLAUDE.md

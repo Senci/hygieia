@@ -30,15 +30,6 @@ FALSY = {"", "0", "false", "no", "off"}
 THIS_PLATFORM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
 
 
-def default_home() -> Path:
-    if value := os.environ.get("HERMES_HOME", "").strip():
-        return Path(value).expanduser()
-    if sys.platform == "win32":
-        local = os.environ.get("LOCALAPPDATA", "").strip()
-        return (Path(local) if local else Path.home() / "AppData" / "Local") / "hermes"
-    return Path.home() / ".hermes"
-
-
 def read_text(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8-sig", errors="replace")

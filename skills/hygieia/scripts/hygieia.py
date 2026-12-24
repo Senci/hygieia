@@ -22,13 +22,31 @@ if sys.version_info < (3, 11):  # noqa: UP036 - may be run by any interpreter
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # leave no __pycache__ in the installed skill
 
+from hyg import default_home  # noqa: E402
+
+
+def hermes_python() -> str | None:
+    """Hermes' own Python has ruamel.yaml. The python3 of a normal terminal usually doesn't."""
+    home = default_home()
+    root = home.parent.parent if home.parent.name == "profiles" else home
+    program = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    places = ("installs/*/environments/*/venv", "hermes-agent/.venv", "hermes-agent/venv")
+    venvs = [venv for place in places for venv in root.glob(place) if (venv / program).is_file()]
+    for venv in sorted(venvs, key=lambda path: path.stat().st_mtime, reverse=True):
+        command = [str(venv / program), "-c", "import ruamel.yaml"]
+        if subprocess.run(command, capture_output=True).returncode == 0:
+            return command[0]
+    return None
+
+
 try:
     import ruamel.yaml  # noqa: F401
 except ImportError:
-    sys.exit(
-        "Hygieia needs ruamel.yaml. Use Hermes' own Python, on a standard install "
-        "HERMES_HOME/installs/*/environments/*/venv/bin/python, or: pip install ruamel.yaml"
-    )
+    if not (python := hermes_python()):
+        sys.exit("Hygieia needs ruamel.yaml, and no Hermes was found: pip install ruamel.yaml")
+    if os.name == "nt":  # execv would return to the prompt too early there
+        sys.exit(subprocess.call([python, *sys.argv]))
+    os.execv(python, [python, *sys.argv])
 
 from hyg import audit, changes, dismissed, home, schedule  # noqa: E402
 from hyg.providers import PROVIDER_CHECKS  # noqa: E402
@@ -286,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
-    base = (getattr(args, "home", None) or home.default_home()).expanduser()
+    base = (getattr(args, "home", None) or default_home()).expanduser()
     if not base.is_dir():
         print(f"No Hermes home at {base}", file=sys.stderr)
         return 2

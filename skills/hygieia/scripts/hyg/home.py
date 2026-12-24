@@ -183,7 +183,7 @@ class Skill:
     description: str
     path: Path  # the SKILL.md
     tier: int  # 0 = profile, 1 = skills.create_dir, 2+ = skills.external_dirs
-    owner: str  # user | bundled | hub | external
+    owner: str  # user | bundled | hub | external | system
     error: str | None
     body: str
 
@@ -320,6 +320,8 @@ class Profile:
                     owner = "bundled"
                 elif not tier and known & hub:
                     owner = "hub"
+                elif not os.access(path, os.W_OK):
+                    owner = "system"  # such as a link to a skill from an OS package
                 found.append(Skill(name, description, path, tier, owner, error, body))
         return found
 

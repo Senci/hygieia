@@ -71,8 +71,11 @@ the Hermes gateway runs:
 ```bash
 hermes -p default config set skills.config.hygieia.weekly "0 7 * * 5"   # five-field cron expression
 hermes -p default config set skills.config.hygieia.monthly ""           # empty turns a job off
-hermes -p default config set skills.config.hygieia.deliver telegram     # default: local
+hermes -p default config set skills.config.hygieia.deliver bot-chat     # default: local
 ```
+
+`local` only saves reports to a file. `bot-chat` costs one agent turn per report, and a messenger needs to be
+connected first. The Desktop Inbox doesn't work here, because Hermes refuses it for jobs without a model.
 
 Hermes notes that it doesn't recognize these keys and saves them anyway. Run `schedule --yes` again after
 changing a setting. It creates, edits or removes the jobs to match.

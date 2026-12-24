@@ -96,14 +96,15 @@ From the default profile the script sees all profiles. From a named profile it s
 
 Nothing runs until `schedule --yes`. To see what is scheduled, run `hermes -p NAME cron list`.
 
-Ask which jobs the user wants and where reports should go; `local` only saves them to a file. The weekly job
-uses no model, the monthly one does. Both are created unless their setting is empty. After a yes, set what
+Ask which jobs the user wants and where reports should go: `local` only saves them to a file, `bot-chat` costs
+one agent turn per report, a messenger must be connected, and `inbox` is refused for the weekly job. The
+weekly job uses no model, the monthly one does. Both are created unless their setting is empty. After a yes, set what
 differs from the defaults, with NAME being the profile you run in:
 
 ```
 hermes -p NAME config set skills.config.hygieia.weekly "0 9 * * 1"     # cron expression, empty means off
 hermes -p NAME config set skills.config.hygieia.monthly "0 10 1 * *"
-hermes -p NAME config set skills.config.hygieia.deliver telegram
+hermes -p NAME config set skills.config.hygieia.deliver bot-chat
 ```
 
 Hermes notes that it doesn't recognize these keys and saves them anyway. Preview `schedule`, then add `--yes`.

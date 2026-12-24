@@ -199,8 +199,8 @@ def dead_paths(text: str) -> dict[int, str]:
         except (OSError, ValueError):
             return False
 
-    # "app.py:12" and "notes.md#top" point into a file.
-    found = [re.sub(r"(?::\d+)+$|#.*", "", m.rstrip(".:!?")) for m in LOCAL_PATH.findall(text)]
+    # "app.py:12" and "notes.md#top" point into a file, "/usr/lib:/usr/bin" is a list.
+    found = [re.sub(r"(?::\d+)+$|#.*|:/.*", "", m.rstrip(".:!?")) for m in LOCAL_PATH.findall(text)]
     # Placeholders and patterns such as ~/<name>, /home/$USER or *.conf name no single path.
     return {
         number: path
@@ -327,12 +327,13 @@ def check_across(profiles: list[Profile]) -> Iterator[Finding]:
     for profile in profiles:
         for skill in profile.skills:
             if skill.owner == "user":
-                copies[skill.name].append((profile.name, skill.body.strip()))
+                real = os.path.realpath(skill.path)
+                copies[skill.name].append((profile.name, skill.body.strip(), real))
     groups = defaultdict(list)
     for name, found in sorted(copies.items()):
-        owners = sorted({profile for profile, _ in found})
-        if len(owners) > 1:
-            same = len({body for _, body in found}) == 1
+        owners = sorted({profile for profile, _, _ in found})
+        if len(owners) > 1 and len({real for _, _, real in found}) > 1:  # not links to one skill
+            same = len({body for _, body, _ in found}) == 1
             groups[same, ", ".join(owners)].append(name)
     for (same, owners), names in groups.items():
         yield Finding(

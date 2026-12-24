@@ -104,6 +104,7 @@ def test_missing_paths_are_located_but_not_quoted(home, run, findings, tmp_path)
         "the /home/feed route",
         "{real}/notes.py:12",
         "{real}/notes.py#top",
+        "PYTHONPATH={real}:{real}/gone",
         "/home/nobody/journal/YYYY-MM-DD.md",
     ],
 )
@@ -332,3 +333,16 @@ def test_many_statements_stay_fast(home, run):
     started = time.monotonic()
     assert run("audit")[0] == 0
     assert time.monotonic() - started < 15
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_linked_skills_are_not_copies(home, findings, tmp_path):
+    shared = home.skill("shared", folder=str(tmp_path / "own" / "shared"))
+    package = home.skill("package", folder=str(tmp_path / "usr" / "package"), description="d" * 90)
+    package.chmod(0o444)
+    for name in ("one", "two"):
+        home.write("SOUL.md", "x", name)
+        (home.path(name) / "skills").mkdir()
+        for skill in (shared, package):
+            (home.path(name) / "skills" / skill.parent.name).symlink_to(skill.parent)
+    assert findings() == {}  # also no advice about a description the user cannot edit

@@ -55,7 +55,7 @@ One plan changes one profile. Save it in a scratch or temporary directory.
   set to `null` removes it, so the default applies.
 - A list such as `skills.disabled` is replaced as a whole. Start from the current one.
 - Settings outside the tuning list in `scripts/hyg/changes.py` are refused. Give the user the
-  `hermes config set` command instead.
+  `hermes -p NAME config set` command instead.
 - A plan is applied completely or not at all. That includes the case where Hermes stores a value
   differently or changes another setting along with it.
 

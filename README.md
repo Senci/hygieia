@@ -22,23 +22,26 @@ for what a script can't see, such as vague or outdated rules.
 
 Needs Hermes 1.1 or newer. Python 3.11+ and ruamel.yaml come with Hermes.
 
+Install it in the default profile, because only that one can audit all profiles. The commands name it with
+`-p default`: without that, `hermes` uses the profile you last selected with `hermes profile use`.
+
 From a clone, which also lets several profiles share one copy:
 
 ```bash
 git clone https://github.com/Senci/hygieia ~/hygieia
-hermes config get skills.external_dirs                      # keep any folders already listed
-hermes config set skills.external_dirs '["~/hygieia/skills"]'
+hermes -p default config get skills.external_dirs           # keep any folders already listed
+hermes -p default config set skills.external_dirs '["~/hygieia/skills"]'
 ```
 
 Or through the Skills Hub, once the repository is public:
 
 ```bash
-hermes skills install Senci/hygieia/skills/hygieia
+hermes -p default skills install Senci/hygieia/skills/hygieia
 ```
 
-Start a new session, then ask: *"Audit my Hermes setup."*
+Start a new session in the default profile, then ask: *"Audit my Hermes setup."*
 
-To uninstall, first turn the schedules off (below), then run `hermes skills uninstall hygieia` or remove
+To uninstall, first turn the schedules off (below), then run `hermes -p default skills uninstall hygieia` or remove
 the folder from `skills.external_dirs`. Backups stay in `hygieia/` inside each profile's home until you
 delete them.
 
@@ -66,9 +69,9 @@ the Hermes gateway runs:
   most five suggestions. It is instructed to change nothing, and it uses tokens.
 
 ```bash
-hermes config set skills.config.hygieia.weekly "0 7 * * 5"   # five-field cron expression
-hermes config set skills.config.hygieia.monthly ""           # empty turns a job off
-hermes config set skills.config.hygieia.deliver telegram     # default: local
+hermes -p default config set skills.config.hygieia.weekly "0 7 * * 5"   # five-field cron expression
+hermes -p default config set skills.config.hygieia.monthly ""           # empty turns a job off
+hermes -p default config set skills.config.hygieia.deliver telegram     # default: local
 ```
 
 Hermes notes that it doesn't recognize these keys and saves them anyway. Run `schedule --yes` again after

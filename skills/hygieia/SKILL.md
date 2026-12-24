@@ -98,16 +98,16 @@ Nothing runs until `schedule --yes`. To see what is scheduled, run `hermes -p NA
 
 Ask which jobs the user wants and where reports should go; `local` only saves them to a file. The weekly job
 uses no model, the monthly one does. Both are created unless their setting is empty. After a yes, set what
-differs from the defaults:
+differs from the defaults, with NAME being the profile you run in:
 
 ```
-hermes config set skills.config.hygieia.weekly "0 9 * * 1"     # cron expression, empty means off
-hermes config set skills.config.hygieia.monthly "0 10 1 * *"
-hermes config set skills.config.hygieia.deliver telegram
+hermes -p NAME config set skills.config.hygieia.weekly "0 9 * * 1"     # cron expression, empty means off
+hermes -p NAME config set skills.config.hygieia.monthly "0 10 1 * *"
+hermes -p NAME config set skills.config.hygieia.deliver telegram
 ```
 
 Hermes notes that it doesn't recognize these keys and saves them anyway. Preview `schedule`, then add `--yes`.
-If `hermes cron status` says jobs won't fire, tell the user that the gateway has to run for them.
+If `hermes -p NAME cron status` says jobs won't fire, tell the user that the gateway has to run for them.
 
 ## Load When Needed
 

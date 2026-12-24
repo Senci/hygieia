@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from .audit import Finding
+from .audit import Finding, safe_line
 from .changes import ChangeError, private_dir, write
 
 FILE = "hygieia/dismissed.json"
@@ -47,7 +47,9 @@ def add(base: Path, findings: list[Finding], reason: str) -> str:
     """`findings` are the open ones that the user's choice matched."""
     if any(finding.severity == "high" for finding in findings):
         raise ChangeError("a finding rated high can't be dismissed")
-    new = {f.id: {"check": f.check, "where": f.where, "reason": reason} for f in findings}
+    new = {
+        f.id: {"check": f.check, "where": safe_line(f.where), "reason": reason} for f in findings
+    }
     save(base, load(base, strict=True) | new)
     return f"Dismissed:\n{listing(new)}"
 

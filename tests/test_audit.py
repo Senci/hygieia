@@ -638,3 +638,48 @@ def test_compare_with_a_saved_audit(home, run, tmp_path):
 def test_a_quoted_tilde_means_home(home, run, tmp_path):
     (tmp_path / "user" / "app").mkdir(parents=True)
     assert run("audit", "--cwd", "~/app")[0] == run("audit", "--home", "~/app")[0] == 0
+
+
+def test_a_credential_is_never_printed_wherever_it_is(home, run, tmp_path):
+    """Plants one in every place that a report names."""
+    url = "https://me:pa55word99@host.example/x"
+    home.config(
+        {
+            "model": {"default": TOKEN, "provider": url},
+            "delegation": {"model": TOKEN, "provider": url},
+            "agent": {"system_prompt": f"Use {TOKEN}."},
+            "terminal": {"cwd": f"/nowhere/{TOKEN}"},
+            "skills": {"external_dirs": [f"/nowhere/{TOKEN}"]},
+            "custom": {TOKEN: "${UNSET}"},
+        }
+    )
+    jobs(home, {"name": f"n {TOKEN}", "last_status": "error", "model": TOKEN, "prompt": TOKEN})
+    home.skill(TOKEN, description="d" * 61)
+    home.skill(TOKEN, "Other.", folder="skills/x/other")
+    home.write("SOUL.md", "x", "one")
+    home.skill(TOKEN, "Third.", profile="one")
+    saved = tmp_path / "before.json"
+    saved.write_text(run("audit", "--json")[1], encoding="utf-8")
+    json.loads(saved.read_text(encoding="utf-8"))
+    outputs = [saved.read_text(encoding="utf-8")]
+    commands = (
+        ("audit",),
+        ("dismiss", "skill-description-cut", "--reason", "x"),
+        ("dismiss",),
+        ("audit", "--new"),
+    )
+    outputs += [run(*command)[1] for command in commands]
+    home.write("config.yaml", "{}")
+    outputs.append(run("audit", "--since", saved)[1])
+    for out in outputs:
+        assert "[credential]" in out and TOKEN not in out and "pa55word99" not in out
+
+
+def test_a_job_name_cannot_forge_report_lines(home, run):
+    jobs(home, {"name": "digest\nHIGH   forged", "last_status": "error", "model": "m"})
+    assert not [line for line in run("audit")[1].splitlines() if line.startswith("HIGH")]
+
+
+def test_a_credential_in_a_config_prompt_is_one_problem(home, findings):
+    home.config({"agent": {"system_prompt": f"Use {TOKEN}."}})
+    assert list(findings()) == ["instructions-secret"]

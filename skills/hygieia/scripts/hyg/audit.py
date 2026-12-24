@@ -52,7 +52,7 @@ SECRET_TEXT = re.compile(
     r"|fpk|glsa)_[A-Za-z0-9]{20,}"
     r"|github_pat_\w{30,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|\d{8,10}:[\w-]{35}"
     r"|SG\.[\w-]{20,}\.[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,})"
-    r"|://[^\s/:@<{]+:[^\s/:@$<{]{6,}@"
+    r"|://[^\s/:@<{\"]+:[^\s/:@$<{\"]{6,}@"
 )
 SECRET_PHRASE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer [\w.~+/-]{16,}")
 LONG_TOKEN = re.compile(r"\S{16,}")  # looking only at these is much faster
@@ -106,6 +106,16 @@ def has_secret(text: str) -> bool:
     return any(not re.search(r"(.)\1{5}", secret) for secret in found)
 
 
+def mask(text: str) -> str:
+    """For everything that is printed: names, paths and settings may hold a credential too."""
+    return SECRET_TEXT.sub("[credential]", text)
+
+
+def safe_line(text: str) -> str:
+    """Masked, and without line breaks or control characters that could forge a report line."""
+    return "".join(char if char.isprintable() else " " for char in mask(text))
+
+
 def words(text: str) -> set[str]:
     return set(re.findall(r"[^\W_]+", text.lower()))
 
@@ -151,6 +161,8 @@ def check_config(p: Profile) -> Iterator[Finding]:
             "These values have no effect. Remove them or ask your administrator.",
         )  # fmt: skip
     for key, value in leaves(p.user_config):
+        if key in CONFIG_PROMPTS:
+            continue  # checked as instructions
         text = " ".join(strings(value))
         named = SECRET_KEY.search(key) and len(text) >= 8 and "${" not in text
         if (named and not NO_SECRET.match(text)) or has_secret(text):
@@ -295,7 +307,7 @@ def check_memory_size(p: Profile, source: Source) -> Iterator[Finding]:
         lines = ", ".join(str(line) for line, _ in longest)
         yield Finding(
             "high" if over else "low", "memory-over-limit" if over else "memory-nearly-full",
-            p.name, source.label, 
+            p.name, source.label,
             f"{used:,} of {limit:,} characters; longest entries: lines {lines}",
             "Consolidate entries; new ones are rejected at the limit.", key=source.label,
         )  # fmt: skip

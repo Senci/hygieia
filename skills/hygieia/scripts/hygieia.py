@@ -53,7 +53,7 @@ def render(findings: list[audit.Finding]) -> str:
         for (profiles, message), found in rows.items():
             lines.append(f"       [{profiles}] {', '.join(found)}: {message}")
         lines.append(f"       -> {fix}")
-    return "\n".join(lines)
+    return "\n".join(map(audit.safe_line, lines))
 
 
 def tally(findings: list[audit.Finding], noun: str = "problem") -> str:
@@ -73,7 +73,7 @@ def render_overview(rows: list[dict]) -> str:
         lines.append(f"    {chars or 'no text'}; {skills}; memory: {row['memory_provider']}")
         if row["routes"]:
             lines.append("    " + "; ".join(f"{k}: {v}" for k, v in row["routes"].items()))
-    return "\n".join(lines)
+    return "\n".join(map(audit.safe_line, lines))
 
 
 def hermes_version() -> str | None:
@@ -174,7 +174,8 @@ def run_audit(args, active: home.Profile, profiles: list[home.Profile]) -> str:
             }
             for f in findings
         ]
-        return json.dumps({"profiles": rows, "findings": items}, indent=2, ensure_ascii=False)
+        report = {"profiles": rows, "findings": items}
+        return audit.mask(json.dumps(report, indent=2, ensure_ascii=False))
     shown = [finding for finding in findings if finding.id not in hidden]
     parts = [render_overview(rows)]
     parts.append(f"{tally(shown)}:\n\n{render(shown)}" if shown else "No findings.")

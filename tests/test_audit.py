@@ -208,7 +208,8 @@ def test_copies_across_profiles(home, findings):
 def test_new_reports_once_and_survives_line_shifts(home, run):
     text = "- Sam often dictates messages.\n- Sam often dictates his messages.\n"
     home.write("SOUL.md", text)
-    assert "1 new findings" in run("audit", "--new")[1]
+    out = run("audit", "--new")[1]
+    assert "1 new findings" in out and out.startswith("Report only.")
     assert run("audit", "--new")[1] == ""
     home.write("SOUL.md", "- Something else first.\n" + text)
     assert run("audit", "--new")[1] == ""

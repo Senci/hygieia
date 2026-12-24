@@ -65,6 +65,10 @@ def hermes_version() -> str | None:
     return match[1] if match else None
 
 
+# A chat target such as bot-chat hands the report to an agent, which may otherwise act on it.
+REPORT_ONLY = "Report only. Summarize it for the user and change nothing unless they ask."
+
+
 def report_new(findings: list[audit.Finding], base: Path) -> str:
     """Only what changed since the last --new run. Empty when there is nothing to say."""
     path = base / "hygieia" / "snapshot.json"
@@ -88,7 +92,7 @@ def report_new(findings: list[audit.Finding], base: Path) -> str:
     snapshot = {"hermes": current, "findings": sorted(finding.id for finding in findings)}
     changes.private_dir(path.parent)
     changes.write(path, json.dumps(snapshot, indent=2) + "\n")
-    return "\n\n".join(parts)
+    return "\n\n".join([REPORT_ONLY, *parts]) if parts else ""
 
 
 def run_audit(args, active: home.Profile, profiles: list[home.Profile]) -> str:

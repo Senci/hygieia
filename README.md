@@ -1,8 +1,10 @@
 # Hygieia
 
+![Hygieia](docs/assets/cover.jpg)
+
 A maintenance skill for [Hermes Agent](https://github.com/NousResearch/hermes-agent). It audits every
-profile's (agent's) configuration, instructions, memory and skills, proposes a smaller and more consistent setup,
-and applies what you approve, with a backup and an undo.
+profile's (agent's) configuration, instructions, memory and skills, proposes a smaller and more consistent
+setup, and applies what you approve, with a backup and an undo.
 
 Works with any model provider. Extra checks run for profiles that use Claude.
 
@@ -33,7 +35,7 @@ hermes -p default config get skills.external_dirs           # keep any folders a
 hermes -p default config set skills.external_dirs '["~/hygieia/skills"]'
 ```
 
-Or through the Skills Hub, once the repository is public:
+Or as a single copy, installed by Hermes:
 
 ```bash
 hermes -p default skills install Senci/hygieia/skills/hygieia
@@ -63,8 +65,8 @@ Nothing is scheduled until you run `schedule --yes`. It creates two native Herme
 the Hermes gateway runs:
 
 - **Weekly hygiene** runs the audit without a model, so it costs no tokens. The first report lists everything,
-  later ones only new findings, and otherwise it stays silent. It also tells you when the Hermes version changed, so you can ask for the
-  upgrade check.
+  later ones only new findings, and otherwise it stays silent. It also tells you when the Hermes version
+  changed, so you can ask for the upgrade check.
 - **Monthly research** starts an agent that compares your setup with current documentation and reports at
   most five suggestions. It is instructed to change nothing, and it uses tokens.
 

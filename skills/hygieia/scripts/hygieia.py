@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Hygieia: audit Hermes profiles, and apply or undo reviewed changes.
+
+`audit` only reads. `apply`, `rollback` and `schedule` preview unless given --yes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+if sys.version_info < (3, 11):  # noqa: UP036 - may be run by any interpreter
+    sys.exit("Hygieia needs Python 3.11 or newer")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True  # leave no __pycache__ in the installed skill
+
+try:
+    import yaml  # noqa: F401
+except ImportError:
+    sys.exit("Hygieia needs PyYAML. Run it with the Python that runs Hermes.")
+
+from hyg import audit, changes, home, schedule  # noqa: E402
+from hyg.providers import PROVIDER_CHECKS  # noqa: E402
+
+
+def render(findings: list[audit.Finding]) -> str:
+    lines = []
+    for finding in findings:
+        lines.append(f"{finding.severity.upper():<6} {finding.check} [{finding.profile}]")
+        lines.append(f"       {finding.where}: {finding.message}")
+        lines.append(f"       -> {finding.fix}")
+    return "\n".join(lines)
+
+
+def render_overview(rows: list[dict]) -> str:
+    lines = ["Profile, route and characters in every prompt:"]
+    for row in rows:
+        chars = ", ".join(f"{key} {value:,}" for key, value in row["chars"].items())
+        route = f"{row['provider'] or 'auto'} / {row['model'] or 'default'}"
+        lines.append(f"  {row['profile']}: {route} (set by {row['model_from']})")
+        lines.append(f"    {chars}; {row['skills']} skills; memory: {row['memory_provider']}")
+    return "\n".join(lines)
+
+
+def hermes_version() -> str | None:
+    """Release number. Hermes may refresh its own update cache when asked."""
+    if not (executable := shutil.which("hermes")):
+        return None
+    try:
+        command = [executable, "--version"]
+        output = subprocess.run(command, capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    match = re.search(r"\bv(\d[\w.+-]*)", output)
+    return match[1] if match else None
+
+
+def report_new(findings: list[audit.Finding], base: Path) -> str:
+    """Only what changed since the last --new run. Empty when there is nothing to say."""
+    path = base / "hygieia" / "snapshot.json"
+    try:
+        before = json.loads(path.read_text(encoding="utf-8"))
+        known, version = set(before["findings"]), before.get("hermes")
+    except (OSError, ValueError, KeyError, TypeError):
+        known, version = set(), None
+    current = hermes_version() or version
+    fresh = [finding for finding in findings if finding.id not in known]
+    parts = []
+    if version and current != version:
+        parts.append(
+            f"Hermes changed from {version} to {current}. "
+            "Ask for the Hygieia upgrade check before relying on scheduled work."
+        )
+    if fresh:
+        older = len(findings) - len(fresh)
+        parts.append(f"Hygieia: {len(fresh)} new findings, {older} still open from before.")
+        parts.append(render(fresh))
+    snapshot = {"hermes": current, "findings": sorted(finding.id for finding in findings)}
+    changes.private_dir(path.parent)
+    changes.write_private(path, json.dumps(snapshot, indent=2) + "\n")
+    return "\n\n".join(parts)
+
+
+def run_audit(args, active: home.Profile, profiles: list[home.Profile]) -> str:
+    if args.profile:
+        unknown = set(args.profile) - {profile.name for profile in profiles}
+        if unknown:
+            raise changes.ChangeError(f"not in scope: {', '.join(sorted(unknown))}")
+        profiles = [profile for profile in profiles if profile.name in args.profile]
+    findings = audit.audit(profiles, PROVIDER_CHECKS)
+    if args.new:
+        return report_new(findings, active.path)
+    rows = [audit.overview(profile) for profile in profiles]
+    if args.json:
+        items = [{"id": f.id, **{k: v for k, v in vars(f).items() if k != "key"}} for f in findings]
+        return json.dumps({"profiles": rows, "findings": items}, indent=2, ensure_ascii=False)
+    return f"{render_overview(rows)}\n\n{render(findings) or 'No findings.'}"
+
+
+def run_apply(args, active: home.Profile, profiles: list[home.Profile]) -> str:
+    source = sys.stdin.read() if args.plan == "-" else home.read_text(Path(args.plan))
+    try:
+        plan = json.loads(source)
+    except ValueError:
+        raise changes.ChangeError(f"{args.plan} is not a readable JSON file") from None
+    prepared = changes.prepare(profiles, plan)
+    text = changes.preview(prepared)
+    if not prepared:
+        return f"{text}\nNothing to do."
+    if not args.yes:
+        return f"{text}\nPreview only. Add --yes to apply."
+    change_id = changes.apply(prepared)
+    return f"{text}\nApplied as {change_id}. Undo: rollback {change_id} --yes"
+
+
+def run_rollback(args, active: home.Profile, profiles: list[home.Profile]) -> str:
+    if args.id:
+        text = changes.rollback(profiles, args.id, args.yes)
+        return text if args.yes else f"{text}\nPreview only. Add --yes to restore."
+    lines = []
+    for _, _, record in changes.history(profiles):
+        items = [item["file"] for item in record["files"]]
+        items += [item["key"] for item in record["config"]]
+        lines.append(f"{record['id']}  {record['status']}  {', '.join(items)}")
+    return "\n".join(lines) or "No recorded changes."
+
+
+def run_schedule(args, active: home.Profile, profiles: list[home.Profile]) -> str:
+    text = schedule.schedule(active, args.yes)
+    return f"{text}\nPreview only. Add --yes to run." if text.startswith("Would") else text
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="hygieia.py", description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    sub = commands.add_parser("audit", help="report findings; changes nothing")
+    sub.add_argument("--profile", action="append", help="limit to this profile (repeatable)")
+    sub.add_argument("--home", type=Path, help="audit another home, such as a restored backup")
+    output = sub.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true", help="machine-readable output")
+    output.add_argument("--new", action="store_true", help="only news since the last --new run")
+    sub.set_defaults(run=run_audit)
+
+    sub = commands.add_parser("apply", help="preview or apply a plan file")
+    sub.add_argument("plan", help="JSON plan, or - for stdin")
+    sub.add_argument("--yes", action="store_true", help="apply after a backup")
+    sub.set_defaults(run=run_apply)
+
+    sub = commands.add_parser("rollback", help="list changes, or undo one")
+    sub.add_argument("id", nargs="?")
+    sub.add_argument("--yes", action="store_true", help="restore")
+    sub.set_defaults(run=run_rollback)
+
+    sub = commands.add_parser("schedule", help="match cron jobs to skills.config.hygieia")
+    sub.add_argument("--yes", action="store_true", help="create, edit or remove jobs")
+    sub.set_defaults(run=run_schedule)
+
+    args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
+    base = (getattr(args, "home", None) or home.default_home()).expanduser()
+    if not base.is_dir():
+        print(f"No Hermes home at {base}", file=sys.stderr)
+        return 2
+    _, name, profiles = home.discover(base)
+    active = next(profile for profile in profiles if profile.name == name)
+    try:
+        text = args.run(args, active, profiles)
+    except changes.ChangeError as exc:
+        print(f"Refused: {exc}", file=sys.stderr)
+        return 1
+    if text:
+        print(text)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

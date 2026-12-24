@@ -1,0 +1,128 @@
+# Hygieia
+
+A maintenance skill for [Hermes Agent](https://github.com/NousResearch/hermes-agent). It audits every
+profile's configuration, instructions, memory and skills, proposes a smaller and more consistent setup,
+and applies what you approve, with a backup and an undo.
+
+Works with any model provider. Extra checks run for profiles that use Claude.
+
+## What it finds
+
+| Area | Findings |
+|---|---|
+| Configuration | Invalid YAML, plaintext credentials, values overridden by managed scope, unset variables, missing working directory, readable secret files |
+| Instructions and memory | Repeated statements, possible contradictions, paths that no longer exist, credentials in prompts, files that are cut off or never loaded, memory near its limit |
+| Skills | Same name twice, near-identical bodies, cut-off descriptions, invalid frontmatter, broken links, copies that drifted between profiles |
+| Claude (optional) | Missing or outdated CLI for the chosen model, conflicting environment, login pool strategy, which route bills what, prompt patterns that current models handle badly |
+
+The script finds candidates. The agent then reads the cited lines, dismisses false positives and looks
+for what a script can't see, such as vague or outdated rules.
+
+## Install
+
+Needs Hermes 1.1 or newer. Python 3.11+ and PyYAML come with Hermes.
+
+From a clone, which also lets several profiles share one copy:
+
+```bash
+git clone https://github.com/Senci/hygieia ~/hygieia
+hermes config get skills.external_dirs                      # keep any folders already listed
+hermes config set skills.external_dirs '["~/hygieia/skills"]'
+```
+
+Or through the Skills Hub, once the repository is public:
+
+```bash
+hermes skills install Senci/hygieia/skills/hygieia
+```
+
+Start a new session, then ask: *"Audit my Hermes setup."*
+
+To uninstall, first turn the schedules off (below), then run `hermes skills uninstall hygieia` or remove
+the folder from `skills.external_dirs`. Backups stay in `hygieia/` inside each profile's home until you
+delete them.
+
+## Use without an agent
+
+```bash
+cd ~/hygieia/skills/hygieia/scripts
+python3 hygieia.py audit                      # all profiles; add --json or --profile NAME
+python3 hygieia.py apply plan.json            # preview; add --yes to apply
+python3 hygieia.py rollback                   # list changes; add an ID and --yes to undo
+python3 hygieia.py schedule                   # preview; add --yes to create the jobs
+```
+
+The plan format is in [optimize.md](skills/hygieia/references/optimize.md).
+
+## Scheduled reviews
+
+Nothing is scheduled until you run `schedule --yes`. It creates two native Hermes cron jobs:
+
+- **Weekly hygiene** runs the audit without a model, so it costs no tokens. It reports only new findings
+  and stays silent otherwise. It also tells you when the Hermes version changed, so you can ask for the
+  upgrade check.
+- **Monthly research** starts an agent that compares your setup with current documentation and reports at
+  most five suggestions. It changes nothing.
+
+```bash
+hermes config set skills.config.hygieia.weekly "0 7 * * 5"   # any cron expression
+hermes config set skills.config.hygieia.monthly ""           # empty turns a job off
+hermes config set skills.config.hygieia.deliver telegram     # default: local
+```
+
+Run `schedule --yes` again after changing a setting. It creates, edits or removes the jobs to match.
+
+## Safety
+
+- `audit` only reads files. It never starts Hermes. For Claude subscription profiles it runs
+  `claude --version`.
+- Reports name files and lines. They never contain memory text, instructions or secret values. Of `.env`
+  it keeps only variable names, and it never opens `auth.json`.
+- `apply`, `rollback` and `schedule` preview by default.
+- A plan changes one profile. All changes succeed or all are undone, and applying a plan twice has no
+  further effect.
+- Every change stores a private backup first. Rollback restores files byte for byte, and refuses if
+  you edited them later.
+- It won't touch credentials, approvals, security settings, hooks, plugins, MCP servers, managed keys or
+  symlinked files.
+- Run from a named profile, it can't see other profiles.
+
+## Design
+
+| Option | Why not |
+|---|---|
+| Plugin or MCP server | Adds tool schemas to every prompt, which is the bloat this is meant to reduce |
+| Prompt-only skill | Results vary between runs, and every audit costs tokens |
+| Standalone CLI package | Another install and dependency set; can't judge meaning |
+| Importing Hermes internals | Breaks between releases |
+| Calling `hermes` for the audit | Its commands write caches and logs, and can edit `config.yaml` in a new home |
+
+So Hygieia is one skill: short instructions, references that load only when needed, and a small script
+whose only dependency is PyYAML. It leaves to Hermes what Hermes already does: skill
+edits and archiving (`skill_manage`, `hermes curator`), config writes (`hermes config`), scheduling
+(`hermes cron`), health checks (`hermes doctor`) and full backups (`hermes backup`).
+
+To add a check, write a generator in `hyg/audit.py` and add it to `CHECKS`. For another provider, add
+one to `PROVIDER_CHECKS` in `hyg/providers.py`.
+
+## Limitations
+
+- Duplicates and conflicts are matched by shared words. Paraphrases are missed, and some matches are wrong.
+- Project context is checked only for a profile's fixed `terminal.cwd`.
+- Not covered: external memory providers, plugin skills, project skills and remote config backends.
+- The report shows values you set. For built-in defaults use `hermes config get`.
+- The Claude version table is a snapshot. The monthly review checks whether it is outdated.
+- Terminal backends such as Docker or SSH can't see the Hermes home on the host.
+
+## Development
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+ruff check . && ruff format --check . && pytest
+HYGIEIA_REAL_HERMES=1 pytest tests/test_real_hermes.py   # uses the installed hermes in a throwaway home
+```
+
+## License
+
+[MIT](LICENSE)

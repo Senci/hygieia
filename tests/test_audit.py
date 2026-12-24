@@ -1,0 +1,211 @@
+import json
+import os
+
+import pytest
+
+TOKEN = "sk-" + "a1B2" * 8
+
+
+def test_healthy_home_has_no_findings(home, findings):
+    home.skill("notes")
+    assert findings() == {}
+
+
+def test_audit_changes_nothing(home, run):
+    home.config({"model": "claude-opus-5-6", "terminal": {"cwd": "/nowhere/at/all"}})
+    home.write("memories/USER.md", "Likes tea in the morning.\n§\nLikes tea in the morning!")
+    home.skill("a", "text " * 60)
+    before = home.files()
+    assert run("audit")[0] == run("audit", "--json")[0] == 0
+    assert home.files() == before
+
+
+def test_invalid_config_is_reported_not_fatal(home, findings):
+    home.write("config.yaml", "model: [unclosed\n")
+    assert findings()["config-invalid"][0]["severity"] == "high"
+
+
+def test_managed_override_is_reported(home, findings, tmp_path):
+    (tmp_path / "managed").mkdir()
+    (tmp_path / "managed" / "config.yaml").write_text("model:\n  default: pinned\n")
+    assert "model.default" in findings()["config-overridden"][0]["message"]
+
+
+def test_plaintext_credentials_are_found_and_never_printed(home, run, findings):
+    config = {
+        "model": {"api_key": "abcdefgh1234"},
+        "custom_providers": [{"name": "x", "api_key": "listed-secret"}],
+        "auxiliary": {"vision": {"api_key": "${MY_KEY}"}},
+        "compression": {"threshold_tokens": 100000},
+    }
+    home.config(config)
+    home.write(".env", "MY_KEY=envsecret99\n")
+    home.write("SOUL.md", f"Use {TOKEN} to log in.\n")
+    found = findings()
+    where = {item["where"] for item in found["config-secret"]}
+    assert where == {"config.yaml: model.api_key", "config.yaml: custom_providers.0.api_key"}
+    assert found["instructions-secret"][0]["where"] == "SOUL.md:1"
+    for args in (("audit",), ("audit", "--json"), ("audit", "--new")):
+        out = run(*args)[1]
+        for secret in ("abcdefgh1234", "listed-secret", "envsecret99", TOKEN):
+            assert secret not in out
+
+
+def test_reports_do_not_quote_memory(home, run):
+    home.write("memories/USER.md", "Has a rare illness, zebra.\n§\nHas a rare illness: zebra.")
+    out = run("audit")[1] + run("audit", "--json")[1] + run("audit", "--new")[1]
+    assert "duplicate-statement" in out and "zebra" not in out
+
+
+def test_unset_variable(home, findings):
+    home.config({"model": {"base_url": "${NOWHERE_SET}", "x": "${IN_ENV}"}})
+    home.write(".env", "IN_ENV=0\n")
+    assert [f["where"] for f in findings()["config-unset-variable"]] == [
+        "config.yaml: model.base_url"
+    ]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_readable_secret_files(home, findings):
+    home.write(".env", "A=1").chmod(0o644)
+    home.write("auth.json", "{}").chmod(0o600)
+    assert [f["where"] for f in findings()["secrets-readable"]] == [".env"]
+
+
+def test_missing_paths_ignore_placeholders_and_urls(home, findings, tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    home.write(
+        "SOUL.md",
+        f"Look in {real}. Not in `/home/nobody/gone`, https://x.dev/home/a, "
+        "~/<name>/x, /home/$USER/x or /etc/*.conf.\n",
+    )
+    messages = [f["message"] for f in findings()["path-missing"]]
+    assert messages == ["refers to /home/nobody/gone, which is not on this machine"]
+
+
+def test_long_and_ignored_instructions(home, findings, tmp_path):
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "AGENTS.md").write_text("word " * 100)
+    (project / "CLAUDE.md").write_text("different")
+    home.config({"terminal": {"cwd": str(project)}, "context_file_max_chars": 200})
+    found = findings()
+    assert found["instructions-long"][0]["where"] == str(project / "AGENTS.md")
+    assert found["context-ignored"][0]["where"] == str(project / "CLAUDE.md")
+    (project / "CLAUDE.md").write_text("@AGENTS.md")
+    assert "context-ignored" not in findings()
+
+
+@pytest.mark.parametrize(
+    ("size", "check"),
+    [(1000, None), (1200, "memory-nearly-full"), (1400, "memory-over-limit")],
+)
+def test_memory_capacity(home, findings, size, check):
+    home.write("memories/USER.md", "x" * size)
+    assert list(findings()) == ([check] if check else [])
+
+
+def test_custom_memory_limit_and_disabled_memory(home, findings):
+    home.write("memories/USER.md", "x" * 1400)
+    home.config({"memory": {"user_char_limit": 5000}})
+    assert findings() == {}
+    home.config({"memory": {"user_profile_enabled": False}})
+    assert findings() == {}
+
+
+def test_repeated_statements_form_one_group(home, findings):
+    home.write(
+        "memories/USER.md",
+        "Sam often dictates his messages.\n§\nPrefers tea.\n§\nSam often dictates messages.",
+    )
+    home.write("SOUL.md", "- Sam often dictates messages.\n")
+    (found,) = findings()["duplicate-statement"]
+    assert found["where"] == "SOUL.md:1, memories/USER.md:1, memories/USER.md:5"
+
+
+def test_opposite_statements_are_a_possible_conflict(home, findings):
+    home.write("SOUL.md", "- Always commit with signed tags.\n- Never commit with signed tags.\n")
+    found = findings()
+    assert found["possible-conflict"][0]["where"] == "SOUL.md:1, SOUL.md:2"
+    assert "duplicate-statement" not in found
+
+
+def test_skill_problems(home, findings, tmp_path):
+    shared = tmp_path / "shared"
+    home.config({"skills": {"external_dirs": [str(shared)]}})
+    body = " ".join(f"word{i}" for i in range(60))
+    home.skill("twin-a", body)
+    home.skill("twin-b", body)
+    home.skill("shadow")
+    home.skill("shadow", "Other.", folder=str(shared / "shadow"))
+    home.skill("same", folder="skills/x/same")
+    home.skill("same", "Other.", folder="skills/y/same")
+    home.skill("wordy", description="d" * 61)
+    home.write("skills/broken/SKILL.md", "no frontmatter")
+    home.skill("linked", "See references/gone.md and references/here.md.")
+    home.write("skills/linked/references/here.md", "x")
+    home.skill("prose", "Put files in references/example.md.")  # ships no support files
+    found = findings()
+    assert found["skill-duplicate"][0]["where"] == "skills/twin-a, skills/twin-b"
+    assert "only the first is used" in found["skill-shadowed"][0]["message"]
+    assert found["skill-ambiguous"][0]["where"] == "skills/x/same, skills/y/same"
+    assert found["skill-description-cut"][0]["message"].endswith("wordy")
+    assert found["skill-invalid"][0]["where"] == "skills/broken"
+    (link,) = found["skill-broken-link"]
+    assert link["where"] == "skills/linked" and "references/gone.md" in link["message"]
+
+
+def test_bundled_skills_are_not_nagged_about(home, findings):
+    home.skill("stock", description="d" * 100)
+    home.write("skills/.bundled_manifest", "stock:abc\n")
+    assert findings() == {}
+
+
+def test_copies_across_profiles(home, findings):
+    for name in ("one", "two"):
+        home.write("SOUL.md", "x", name)
+        home.skill("same", profile=name)
+        home.skill("drift", f"Body {name}.", profile=name)
+    found = findings()
+    assert found["skill-copied"][0]["where"] == "one, two"
+    assert found["skill-copied"][0]["message"].endswith("identical copies: same")
+    assert found["skill-drifted"][0]["message"].endswith("differ: drift")
+    assert "skill-copied" not in findings("--profile", "one")
+
+
+def test_new_reports_once_and_survives_line_shifts(home, run):
+    text = "- Sam often dictates messages.\n- Sam often dictates his messages.\n"
+    home.write("SOUL.md", text)
+    assert "1 new findings" in run("audit", "--new")[1]
+    assert run("audit", "--new")[1] == ""
+    home.write("SOUL.md", "- Something else first.\n" + text)
+    assert run("audit", "--new")[1] == ""
+    home.write("SOUL.md", text + "- See /home/nobody/gone.\n")
+    out = run("audit", "--new")[1]
+    assert "path-missing" in out and "duplicate-statement" not in out and "1 still open" in out
+
+
+def test_new_announces_a_hermes_upgrade_once(home, run, monkeypatch):
+    run("audit", "--new")
+    monkeypatch.setattr("hygieia.hermes_version", lambda: "1.2.0")
+    assert "from 1.1.0 to 1.2.0" in run("audit", "--new")[1]
+    assert run("audit", "--new")[1] == ""
+    monkeypatch.setattr("hygieia.hermes_version", lambda: None)  # unknown is not a change
+    assert run("audit", "--new")[1] == ""
+
+
+def test_overview_names_the_source_of_the_model(home, run):
+    (profile,) = json.loads(run("audit", "--json")[1])["profiles"]
+    assert (profile["model"], profile["model_from"]) == ("some-model", "user")
+    assert profile["chars"]["soul"] == len("You are a careful assistant.")
+
+
+def test_audit_of_another_home(home, run, tmp_path):
+    assert "You are" not in run("audit", "--home", home.root, base=tmp_path)[1]
+    assert run("audit", "--home", home.root, base=tmp_path)[0] == 0
+
+
+def test_unknown_profile_and_missing_home(run, tmp_path):
+    assert run("audit", "--profile", "nope")[0] == 1
+    assert run("audit", base=tmp_path / "absent")[0] == 2

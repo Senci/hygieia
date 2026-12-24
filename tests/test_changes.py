@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import shutil
 import signal
 import stat
@@ -63,7 +64,7 @@ def test_apply_and_roll_back_byte_for_byte(home, apply, run, hermes):
 
     undo = change_id(out)
     listed = run("rollback")[1]
-    assert undo in listed and "SOUL.md: because" in listed
+    assert undo in listed and "SOUL.md: because" in listed and "New sessions use it" in out
     assert "Preview only" in run("rollback", undo)[1]
     assert b"Line 2" in soul.read_bytes()
     assert run("rollback", undo, "--yes")[0] == 0
@@ -364,6 +365,8 @@ def test_stacked_changes_undo_newest_first(home, apply, run):
     original = (home.root / "SOUL.md").read_bytes()
     first = change_id(apply(edit("careful", "calm"))[1])
     second = change_id(apply(edit("calm", "quiet"))[1])
+    listed = run("rollback")[1]
+    assert listed.index(second) < listed.index(first)
     assert f"Undo {second} first" in run("rollback", first, "--yes")[2]
     assert run("rollback", second, "--yes")[0] == run("rollback", first, "--yes")[0] == 0
     assert (home.root / "SOUL.md").read_bytes() == original
@@ -459,3 +462,46 @@ def test_preview_shows_what_a_change_saves(home, apply):
     home.write("memories/USER.md", "Likes tea.\n§\nHas a cat.")
     out = apply(edit("Likes tea.", "", "memories/USER.md"), yes=False)[1]
     assert "size   memories/USER.md: 23 -> 10 of 1,375 characters" in out
+
+
+def test_random_edits_change_only_the_edit_and_roll_back_exactly(home, apply, run):
+    pick = random.Random(7)
+    parts = [
+        "a",
+        "rule",
+        "§",
+        "\n",
+        "\r\n",
+        "\n§\n",
+        "\r\n§\r\n",
+        " ",
+        "ü",
+        "\U0001f600",
+        "- x",
+        "\u2028",
+    ]
+    applied = 0
+    for _ in range(150):
+        name = pick.choice(["SOUL.md", "memories/MEMORY.md"])
+        text = "".join(pick.choices(parts, k=pick.randint(1, 25)))
+        start = pick.randrange(len(text))
+        old = text[start : start + pick.randint(1, 12)]
+        new = "".join(pick.choices(parts, k=pick.randint(0, 4)))
+        path = home.write(name, text)
+        out = apply(edit(old, new, name))[1]
+        after = path.read_bytes().decode()
+        if "Applied as" not in out:
+            assert after == text
+            continue
+        applied += 1
+        wanted = text.replace(changes.like(text, old), changes.like(text, new))
+        if name == "SOUL.md":
+            assert after == wanted
+        else:  # separators and the space around entries are tidied, words never change
+            assert "".join(after.replace("§", "").split()) == "".join(
+                wanted.replace("§", "").split()
+            )
+        assert run("rollback", change_id(out), "--yes")[0] == 0
+        assert path.read_bytes().decode() == text
+        shutil.rmtree(home.root / "hygieia")
+    assert applied > 50

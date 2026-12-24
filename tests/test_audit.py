@@ -110,6 +110,7 @@ def test_missing_paths_are_located_but_not_quoted(home, run, findings, tmp_path)
         "{real}/notes.py#top",
         "PYTHONPATH={real}:{real}/gone",
         "/home/nobody/journal/YYYY-MM-DD.md",
+        "/Volumes/Backup/films",
     ],
 )
 def test_text_that_names_no_missing_path(home, findings, tmp_path, text):
@@ -587,3 +588,30 @@ def test_a_damaged_list_of_dismissals_hides_nothing(home, run):
     home.write("hygieia/dismissed.json", "[1")
     assert "wordy" in run("audit")[1]
     assert "unreadable" in run("dismiss", "skill-description-cut", "--reason", "x")[2]
+
+
+def test_dismissals_hold_when_only_some_profiles_are_audited(home, run):
+    for name in ("one", "two", "three"):
+        home.write("SOUL.md", "x", name)
+        home.skill("drift", f"Body {name}.", profile=name)
+    run("dismiss", "skill-drifted", "--reason", "intended")
+    assert "versions" not in run("audit", "--profile", "one", "--profile", "two")[1]
+
+
+def test_comments_are_not_rules(home, findings):
+    comment = (
+        "<!--\nAlways sign commits with the old key.\n-->\n<!-- Always sign with the old key. -->\n"
+    )
+    home.write("SOUL.md", f"{comment}- Never sign commits with the old key.\n")
+    assert findings() == {}
+
+
+def test_dismiss_helps_with_typos_and_wants_a_plain_reason(home, run):
+    home.skill("wordy", description="d" * 61)
+    assert "open checks: skill-description-cut" in run("dismiss", "skill-descr", "--reason", "x")[2]
+    assert "one line" in run("dismiss", "skill-description-cut", "--reason", "a\nb")[2]
+
+
+def test_missing_macos_folders(home, findings):
+    home.write("SOUL.md", "Open /Applications/Gone.app first.\n")
+    assert "path-missing" in findings()

@@ -170,12 +170,16 @@ def run_dismiss(args, active: home.Profile, profiles: list[home.Profile]) -> str
         return dismissed.listing(dismissed.load(base, strict=True))
     if args.undo:
         return dismissed.undo(base, args.check, args.where)
-    if not (args.reason or "").strip():
-        raise changes.ChangeError("say why with --reason")
+    if not changes.one_line(args.reason):
+        raise changes.ChangeError("say why in one line with --reason")
     hidden = dismissed.load(base, strict=True)
-    found = audit.audit(scope(args, profiles), PROVIDER_CHECKS)
-    found = [f for f in found if f.check == args.check and args.where in f.where]
-    return dismissed.add(base, [f for f in found if f.id not in hidden], args.reason.strip())
+    findings = audit.audit(scope(args, profiles), PROVIDER_CHECKS)
+    findings = [finding for finding in findings if finding.id not in hidden]
+    found = [f for f in findings if f.check == args.check and args.where in f.where]
+    if not found:
+        names = ", ".join(sorted({finding.check for finding in findings})) or "none"
+        raise changes.ChangeError(f"no open finding matches; open checks: {names}")
+    return dismissed.add(base, found, args.reason)
 
 
 def run_apply(args, active: home.Profile, profiles: list[home.Profile]) -> str:
@@ -193,14 +197,15 @@ def run_apply(args, active: home.Profile, profiles: list[home.Profile]) -> str:
     if not args.yes:
         return f"{text}\nPreview only. Add --yes."
     change_id = changes.apply(prepared)
-    return f"{text}\nApplied as {change_id}. To undo it, preview: rollback {change_id}"
+    undo = f"To undo it, preview: rollback {change_id}"
+    return f"{text}\nApplied as {change_id}. New sessions use it. {undo}"
 
 
 def run_rollback(args, active: home.Profile, profiles: list[home.Profile]) -> str:
     if args.id:
         return changes.rollback(profiles, args.id, args.yes)
     lines = []
-    for _, _, record in changes.history(profiles):
+    for _, _, record in reversed(changes.history(profiles)):
         lines.append(f"{record['id']}  {record['status']}  {record['time']}")
         lines += [f"    {c['what']}: {c['reason']}" for c in record["changes"]]
     return "\n".join(lines) or "No recorded changes."

@@ -62,11 +62,12 @@ NO_SECRET = re.compile(
 )
 ENV_REF = re.compile(r"\$\{(\w+)\}")
 LOCAL_PATH = re.compile(
-    r"(?<![\w/.:~$}>-])(?:~/|/(?:home|Users)/[^\s/]+/|/(?:etc|opt|srv|mnt|media|run|var|usr)/)"
+    r"(?<![\w/.:~$}>-])(?:~/|/(?:home|Users)/[^\s/]+/|/(?:etc|opt|srv|mnt|media|run|var|usr"
+    r"|Applications|Library|Volumes)/)"
     r"[^\s\"'`()\[\],;|]+"
 )
 # Where drives are mounted. Without the drive nothing can be said about a path on it.
-DRIVES = re.compile(r"(?:/run/media/[^/]+|/media/[^/]+|/mnt)/[^/]+")
+DRIVES = re.compile(r"(?:/run/media/[^/]+|/media/[^/]+|/mnt|/Volumes)/[^/]+")
 JOB_HEALTHY = {"", "ok", "delivery_queued"}
 SKILL_LINK = re.compile(r"(?<![\w/.-])(?:references|scripts|templates|assets)/[\w./-]+\.\w+")
 NEGATIVE = re.compile(
@@ -445,7 +446,7 @@ def check_across(profiles: list[Profile]) -> Iterator[Finding]:
             "info" if same else "low", "skill-copied" if same else "skill-drifted", "all", name,
             f"identical copies in {owners}" if same else f"{len(versions)} versions: {groups}",
             "Share one copy through skills.external_dirs, if they should stay equal.",
-            key=f"{name} {owners}",
+            key=name,  # the same problem, whichever profiles are looked at
         )  # fmt: skip
 
 

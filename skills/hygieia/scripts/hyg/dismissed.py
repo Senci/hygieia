@@ -45,8 +45,6 @@ def listing(items: dict[str, dict[str, str]]) -> str:
 
 def add(base: Path, findings: list[Finding], reason: str) -> str:
     """`findings` are the open ones that the user's choice matched."""
-    if not findings:
-        raise ChangeError("no open finding matches")
     if any(finding.severity == "high" for finding in findings):
         raise ChangeError("a finding rated high can't be dismissed")
     new = {f.id: {"check": f.check, "where": f.where, "reason": reason} for f in findings}

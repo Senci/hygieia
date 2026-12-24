@@ -80,6 +80,10 @@ class Prepared:
         return not self.applied_as and bool(self.config or self.files)
 
 
+def one_line(text: Any) -> bool:
+    return isinstance(text, str) and bool(text.strip()) and text.isprintable()
+
+
 def digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -115,11 +119,10 @@ def prepare(profiles: list[Profile], plan: Any) -> Prepared:
         kind = "file" if "file" in keys else "config"
         if keys != {kind, "old", "new", "reason"} or not isinstance(change[kind], str):
             raise ChangeError(f"change {number}: needs file or config, and old, new and reason")
-        reason = change["reason"]
-        if not isinstance(reason, str) or not reason.strip() or not reason.isprintable():
+        if not one_line(change["reason"]):
             raise ChangeError(f"change {number}: reason must be one line of text")
         steps.append([kind, change[kind], change["old"], change["new"]])
-        summary.append({"what": change[kind], "reason": reason})
+        summary.append({"what": change[kind], "reason": change["reason"]})
     prepared = Prepared(profile, digest(json.dumps(steps, sort_keys=True)), summary)
     for _, _, record in history([profile]):
         if record.get("plan") != prepared.plan or record["status"] in ("undone", "rolled back"):

@@ -161,17 +161,19 @@ class Source:
                     units.append((line, entry.strip()))
                 line += entry.count("\n") + 2
             return units
-        units, current, start, fenced = [], [], 0, False
+        units, current, start, fenced, commented = [], [], 0, False, False
         for number, raw in enumerate([*self.text.splitlines(), ""], 1):
             text = raw.strip()
-            fence = text.startswith(("```", "~~~"))
+            comment = not fenced and (commented or text.startswith("<!--"))
+            commented = comment and "-->" not in text
+            fence = not comment and text.startswith(("```", "~~~"))
             starts_item = re.match(r"([-*+]|\d+[.)])\s+", text)
-            if current and (not text or fence or starts_item or text.startswith("#")):
+            if current and (not text or comment or fence or starts_item or text.startswith("#")):
                 units.append((start, " ".join(current)))
                 current = []
             if fence:
                 fenced = not fenced
-            elif text and not fenced and not text.startswith(("#", "<!--", "|")):
+            elif text and not (fenced or comment or text.startswith(("#", "|"))):
                 if not current:
                     start = number
                 current.append(text[starts_item.end() :] if starts_item else text)

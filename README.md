@@ -70,7 +70,8 @@ delete them.
 
 ```bash
 cd ~/hygieia/skills/hygieia/scripts           # needs ruamel.yaml, or use Hermes' Python
-python3 hygieia.py audit                      # all profiles; add --json or --profile NAME
+python3 hygieia.py audit                      # all profiles; or --profile NAME
+python3 hygieia.py audit --json > before.json # save it, and later see what changed: audit --since before.json
 python3 hygieia.py audit --cwd ~/my-project   # include that project's AGENTS.md or CLAUDE.md
 python3 hygieia.py dismiss skill-long --reason "fine as it is"   # stop reporting it; --undo reverts
 python3 hygieia.py apply plan.json            # preview; add --yes to apply
@@ -85,8 +86,8 @@ The plan format is in [optimize.md](skills/hygieia/references/optimize.md).
 Nothing is scheduled until you run `schedule --yes`. It creates two native Hermes cron jobs, which run while
 the Hermes gateway runs:
 
-- **Weekly hygiene** runs the audit without a model, so it costs no tokens. The first report lists everything,
-  later ones only new findings, and otherwise it stays silent. It also tells you when the Hermes version
+- **Weekly hygiene** runs the audit without a model, so it costs no tokens. The first report lists everything you
+  haven't dismissed, later ones only what is new, and otherwise it stays silent. It also tells you when the Hermes version
   changed, so you can ask for the upgrade check.
 - **Monthly research** starts an agent that compares your setup with current documentation and reports at
   most five suggestions. It is instructed to change nothing, and it uses tokens.

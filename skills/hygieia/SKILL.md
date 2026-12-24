@@ -44,8 +44,8 @@ python3 "${HERMES_SKILL_DIR}/scripts/hygieia.py" COMMAND
 
 | Command | Effect |
 |---|---|
-| `audit [--profile NAME] [--cwd PATH] [--json]` | Report findings. Writes nothing. `--cwd` adds a project's instructions. |
-| `dismiss CHECK [--where TEXT] --reason WHY` | Stop reporting what the user accepts. `--undo` reverts, no arguments lists. |
+| `audit [--profile NAME] [--cwd PATH]` | Report findings. Writes nothing. `--cwd` adds a project's instructions. |
+| `dismiss CHECK [--where TEXT] --reason WHY` | Stop reporting what the user accepts. Takes `--profile` and `--cwd` too. `--undo` reverts, no arguments lists. |
 | `apply PLAN.json [--yes]` | Back up, then change one profile. |
 | `rollback [ID] [--yes]` | List changes with their reasons, or undo one. |
 | `schedule [--yes]` | Make the cron jobs match the settings below. |

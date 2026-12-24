@@ -182,7 +182,7 @@ def check_permissions(p: Profile) -> Iterator[Finding]:
         if path.stat().st_mode & (stat.S_IRWXG | stat.S_IRWXO):
             yield Finding(
                 "medium", "secrets-readable", p.name, path.name, "other users can access this file",
-                f"chmod 600 {path}",
+                "Run chmod 600 on it.",
             )  # fmt: skip
 
 

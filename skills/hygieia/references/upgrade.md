@@ -9,7 +9,8 @@ the update can't know: whether the user's own instructions and settings still fi
 1. `hermes update --check`, then `hermes update --plan`. Both change nothing.
 2. Read the release notes between the installed and the new version. Look for changed defaults, renamed
    or removed settings, and features the user relies on.
-3. Run `audit --json` and keep the output for comparison. It includes dismissed findings.
+3. Save the findings for comparison, in a scratch folder: `audit --json > before.json`. Don't read the file, it
+   is long.
 4. Make sure a backup will exist: `updates.pre_update_backup` (default `quick`), or
    `hermes update --backup` for a full one.
 
@@ -28,5 +29,5 @@ comparison at the end. Run these for each profile, with `hermes -p NAME`:
    among them, Hermes falls back to built-in memory: check `memory status`.
 5. One short test message confirms that the provider still answers.
 
-Also run `hermes update --check-state-compat` once, and `audit` again. Compare with the output from
-before. Report what changed, what broke, and what to do, with the most urgent first.
+Also run `hermes update --check-state-compat` once, and `audit --since before.json`, which lists
+only what is new or gone. Report what changed, what broke, and what to do, with the most urgent first.

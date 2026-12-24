@@ -122,6 +122,23 @@ def report_new(findings: list[audit.Finding], base: Path) -> str:
     return "\n\n".join([REPORT_ONLY, *parts]) if parts else ""
 
 
+def report_since(findings: list[audit.Finding], saved: Path) -> str:
+    """What appeared and what went away since a saved `audit --json`."""
+    fields = ("severity", "check", "profile", "where", "message", "fix")
+    try:
+        items = json.loads(saved.read_text(encoding="utf-8-sig"))["findings"]
+        before = {item["id"]: audit.Finding(*(item[name] for name in fields)) for item in items}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise changes.ChangeError(f"{saved} is not a saved audit, made with --json") from None
+    fresh = [finding for finding in findings if finding.id not in before]
+    now = {finding.id for finding in findings}
+    gone = [finding for key, finding in before.items() if key not in now]
+    parts = [f"{tally(fresh, 'new problem')}:\n\n{render(fresh)}" if fresh else "Nothing new."]
+    if gone:
+        parts.append(f"No longer reported:\n\n{render(gone)}")
+    return "\n\n".join(parts)
+
+
 def scope(args, profiles: list[home.Profile]) -> list[home.Profile]:
     """Limit an audit to --profile, and let its sessions start in --cwd."""
     if args.profile:
@@ -144,6 +161,8 @@ def run_audit(args, active: home.Profile, profiles: list[home.Profile]) -> str:
     findings = audit.audit(profiles, PROVIDER_CHECKS)
     if args.new:
         return report_new(findings, active.path)
+    if args.since:
+        return report_since(findings, args.since)
     rows = [audit.overview(profile) for profile in profiles]
     hidden = dismissed.load(active.path)
     if args.json:
@@ -184,7 +203,7 @@ def run_dismiss(args, active: home.Profile, profiles: list[home.Profile]) -> str
 
 def run_apply(args, active: home.Profile, profiles: list[home.Profile]) -> str:
     try:
-        source = sys.stdin.buffer.read() if args.plan == "-" else Path(args.plan).read_bytes()
+        source = sys.stdin.buffer.read() if args.plan == "-" else user_path(args.plan).read_bytes()
         plan = json.loads(source.decode("utf-8-sig"))
     except (OSError, ValueError):
         raise changes.ChangeError(f"{args.plan} is not a readable UTF-8 JSON file") from None
@@ -215,9 +234,15 @@ def run_schedule(args, active: home.Profile, profiles: list[home.Profile]) -> st
     return schedule.schedule(active, args.yes)
 
 
+def user_path(text: str) -> Path:
+    return Path(text).expanduser()
+
+
 def add_scope(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--profile", action="append", help="limit to this profile (repeatable)")
-    parser.add_argument("--cwd", type=Path, help="as if sessions started in this project folder")
+    parser.add_argument(
+        "--cwd", type=user_path, help="as if sessions started in this project folder"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -226,9 +251,10 @@ def main(argv: list[str] | None = None) -> int:
 
     sub = commands.add_parser("audit", help="report findings; changes nothing")
     add_scope(sub)
-    sub.add_argument("--home", type=Path, help="audit another home, such as a restored backup")
+    sub.add_argument("--home", type=user_path, help="audit another home, such as a restored backup")
     output = sub.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true", help="machine-readable output")
+    output.add_argument("--since", type=user_path, help="compare with a saved --json audit")
     output.add_argument("--new", action="store_true", help="only news since the last --new run")
     sub.set_defaults(run=run_audit)
 

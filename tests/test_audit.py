@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -71,11 +72,13 @@ def test_unset_variable(home, findings):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
-def test_readable_secret_files(home, findings):
+def test_readable_secret_files(home, run, findings):
     home.write(".env", "A=1").chmod(0o644)
     home.write("auth.json", "{}").chmod(0o600)
     home.root.chmod(0o755)
     assert [f["where"] for f in findings()["secrets-readable"]] == [".env"]
+    (home.root / "auth.json").chmod(0o644)
+    assert run("audit")[1].count("secrets-readable") == 1
     home.root.chmod(0o700)  # others cannot enter the folder at all
     assert findings() == {}
 
@@ -615,3 +618,23 @@ def test_dismiss_helps_with_typos_and_wants_a_plain_reason(home, run):
 def test_missing_macos_folders(home, findings):
     home.write("SOUL.md", "Open /Applications/Gone.app first.\n")
     assert "path-missing" in findings()
+
+
+def test_compare_with_a_saved_audit(home, run, tmp_path):
+    home.skill("solved", description="d" * 61)
+    home.skill("same", description="d" * 61)
+    saved = tmp_path / "before.json"
+    saved.write_text(run("audit", "--json")[1], encoding="utf-8")
+    assert "Nothing new" in run("audit", "--since", saved)[1]
+    shutil.rmtree(home.root / "skills" / "solved")
+    home.write("memories/USER.md", "x" * 1200)
+    new, gone = run("audit", "--since", saved)[1].split("No longer reported")
+    assert "memory-nearly-full" in new and "solved" not in new and "same" not in new + gone
+    assert "skills/solved" in gone
+    saved.write_text("{}")
+    assert "not a saved audit" in run("audit", "--since", saved)[2]
+
+
+def test_a_quoted_tilde_means_home(home, run, tmp_path):
+    (tmp_path / "user" / "app").mkdir(parents=True)
+    assert run("audit", "--cwd", "~/app")[0] == run("audit", "--home", "~/app")[0] == 0

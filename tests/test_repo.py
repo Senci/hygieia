@@ -2,12 +2,12 @@
 
 import re
 
-import yaml
 from conftest import ROOT, SKILL
 from hyg import schedule
+from hyg.home import parse_yaml
 
 TEXT = (SKILL / "SKILL.md").read_text(encoding="utf-8")
-META = yaml.safe_load(TEXT.split("---\n")[1])
+META = parse_yaml(TEXT.split("---\n")[1])
 
 
 def published():

@@ -20,9 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True  # leave no __pycache__ in the installed skill
 
 try:
-    import yaml  # noqa: F401
+    import ruamel.yaml  # noqa: F401
 except ImportError:
-    sys.exit("Hygieia needs PyYAML. Run it with the Python that runs Hermes.")
+    sys.exit("Hygieia needs ruamel.yaml. Run it with Hermes' Python, which includes it.")
 
 from hyg import audit, changes, home, schedule  # noqa: E402
 from hyg.providers import PROVIDER_CHECKS  # noqa: E402
@@ -88,6 +88,8 @@ def report_new(findings: list[audit.Finding], base: Path) -> str:
 
 def run_audit(args, active: home.Profile, profiles: list[home.Profile]) -> str:
     if args.profile:
+        if args.new:
+            raise changes.ChangeError("--new covers the whole home; use it without --profile")
         unknown = set(args.profile) - {profile.name for profile in profiles}
         if unknown:
             raise changes.ChangeError(f"not in scope: {', '.join(sorted(unknown))}")

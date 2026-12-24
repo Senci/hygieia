@@ -4,7 +4,6 @@ import sys
 from pathlib import Path
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "hygieia"
@@ -12,6 +11,7 @@ sys.path.insert(0, str(SKILL / "scripts"))
 
 import hygieia  # noqa: E402
 from hyg import changes, providers, schedule  # noqa: E402
+from hyg.home import load_yaml, parse_yaml  # noqa: E402
 
 
 class Home:
@@ -32,10 +32,10 @@ class Home:
         return path
 
     def config(self, data, profile="default") -> Path:
-        return self.write("config.yaml", yaml.safe_dump(data), profile)
+        return self.write("config.yaml", json.dumps(data, indent=2), profile)  # JSON is YAML
 
     def read_config(self, profile="default") -> dict:
-        return yaml.safe_load((self.path(profile) / "config.yaml").read_text()) or {}
+        return load_yaml(self.path(profile) / "config.yaml")[0]
 
     def skill(self, name, body="Body.", profile="default", folder=None, description="Does it."):
         text = f"---\nname: {name}\ndescription: {description}\n---\n{body}\n"
@@ -65,7 +65,7 @@ class FakeHermes:
 
     def config(self, profile, action, key, value=None):
         path = profile.path / "config.yaml"
-        data = (yaml.safe_load(path.read_text()) if path.exists() else None) or {}
+        data = load_yaml(path)[0]
         *parents, leaf = key.split(".")
         node = data
         for part in parents:
@@ -73,8 +73,8 @@ class FakeHermes:
         if action == "unset":
             del node[leaf]
         else:
-            node[leaf] = None if value == "none" else yaml.safe_load(value)
-        path.write_text(yaml.safe_dump(data))
+            node[leaf] = None if value == "none" else parse_yaml(value)
+        path.write_text(json.dumps(data))
         return ""
 
     def cron(self, profile, action, target, *rest):

@@ -12,7 +12,8 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-import yaml
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
 
 SOUL = "SOUL.md"
 MEMORY = "memories/MEMORY.md"
@@ -79,13 +80,27 @@ def leaves(node: dict | list, prefix: str = "") -> Iterator[tuple[str, Any]]:
             yield dotted, value
 
 
+def parse_yaml(text: str) -> Any:
+    """Parse the way Hermes does: YAML 1.1, fast parser first, pure Python for what it rejects."""
+
+    def load(pure: bool) -> Any:
+        parser = YAML(typ="safe", pure=pure)
+        parser.version = (1, 1)
+        return parser.load(text)
+
+    try:
+        return load(pure=False)
+    except YAMLError:
+        return load(pure=True)
+
+
 def load_yaml(path: Path) -> tuple[dict, str | None]:
     """Return (mapping, error). A missing file is an empty mapping, not an error."""
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+        data = parse_yaml(path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError:
         return {}, None
-    except yaml.YAMLError as exc:
+    except YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         return {}, f"invalid YAML{f' at line {mark.line + 1}' if mark else ''}"
     except (OSError, UnicodeDecodeError) as exc:
@@ -319,14 +334,15 @@ def parse_skill(path: Path) -> tuple[str, str, str, str | None]:
     if not match:
         return path.parent.name, "", text, "no YAML frontmatter"
     try:
-        meta = yaml.safe_load(match[1])
-    except yaml.YAMLError:
+        meta = parse_yaml(match[1])
+    except YAMLError:
         return path.parent.name, "", match[2], "frontmatter is not valid YAML"
     meta = meta if isinstance(meta, dict) else {}
-    absent = [key for key in ("name", "description") if not meta.get(key)]
+    fields = {k: v for k, v in meta.items() if isinstance(v, str) and v.strip()}
+    absent = [key for key in ("name", "description") if key not in fields]
     error = f"frontmatter has no {' or '.join(absent)}" if absent else None
-    name = str(meta.get("name") or path.parent.name)
-    return name, " ".join(str(meta.get("description") or "").split()), match[2], error
+    description = " ".join(fields.get("description", "").split())
+    return fields.get("name", path.parent.name), description, match[2], error
 
 
 def discover(home: Path) -> tuple[Path, str, list[Profile]]:

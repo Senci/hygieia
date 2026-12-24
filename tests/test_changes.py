@@ -187,6 +187,11 @@ def test_rollback_keeps_later_edits(home, apply, run):
     assert "And more" in (home.root / "SOUL.md").read_text()
 
 
+def test_files_that_are_not_utf8_are_refused(home, apply):
+    (home.root / "SOUL.md").write_bytes(b"caf\xe9 nice")
+    assert "not valid UTF-8" in apply(edit("nice", "x"))[2]
+
+
 def test_unknown_rollback_and_unreadable_plan(run, tmp_path):
     assert run("rollback", "nope", "--yes")[0] == 1
     assert run("apply", tmp_path / "absent.json")[0] == 1

@@ -1,5 +1,6 @@
 import json
 import os
+import time
 
 import pytest
 
@@ -209,3 +210,33 @@ def test_audit_of_another_home(home, run, tmp_path):
 def test_unknown_profile_and_missing_home(run, tmp_path):
     assert run("audit", "--profile", "nope")[0] == 1
     assert run("audit", base=tmp_path / "absent")[0] == 2
+
+
+def test_malformed_files_never_crash_an_audit(home, run):
+    home.write(
+        "config.yaml",
+        "model: [a]\nskills: hi\nmemory: 3\nauxiliary: [x]\nfallback_providers: {a: 1}\n"
+        "terminal: null\ncredential_pool_strategies: x\n1: {2: x}\n",
+    )
+    (home.root / "SOUL.md").write_bytes(b"caf\xe9\n")
+    home.write("skills/a/SKILL.md", "---\nname: [x]\ndescription: {a: 1}\n---\nhi")
+    home.write("skills/b/SKILL.md", "")
+    home.write("skills/.hub/lock.json", "[")
+    assert run("audit")[0] == 0
+
+
+def test_long_lines_are_matched_in_linear_time(home, run):
+    lines = ("/home/" + "a" * 200_000 + "*", "sk-" + "-" * 200_000, "show " * 40_000)
+    home.write("SOUL.md", "\n".join(lines))
+    started = time.monotonic()
+    assert run("audit")[0] == 0
+    assert time.monotonic() - started < 5
+
+
+def test_new_cannot_be_limited_to_a_profile(run):
+    assert run("audit", "--new", "--profile", "default")[0] == 1
+
+
+def test_yaml_is_read_the_way_hermes_reads_it(home, findings):
+    home.write("config.yaml", "agent:\n  a: 1\n  a: 2\n")  # Hermes rejects duplicate keys
+    assert "line 3" in findings()["config-invalid"][0]["message"]

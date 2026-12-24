@@ -31,8 +31,7 @@ SECRET_TEXT = re.compile(
 )
 ENV_REF = re.compile(r"\$\{(\w+)\}")
 LOCAL_PATH = re.compile(
-    r"(?<![\w/.:~$}>-])(?:~|/(?:home|Users|etc|opt|srv|mnt|media|run|var|usr))/[\w@.+/-]*[\w/]"
-    r"(?![\w@+-]*[*<{$])"
+    r"(?<![\w/.:~$}>-])(?:~|/(?:home|Users|etc|opt|srv|mnt|media|run|var|usr))/[^\s\"'`()\[\],;|]+"
 )
 SKILL_LINK = re.compile(r"(?<![\w/.-])(?:references|scripts|templates|assets)/[\w./-]+\.\w+")
 NEGATIVE = re.compile(
@@ -169,7 +168,9 @@ def dead_paths(text: str) -> list[str]:
         except (OSError, ValueError):
             return False
 
-    return [m for m in dict.fromkeys(LOCAL_PATH.findall(text)) if missing(m)]
+    found = dict.fromkeys(match.rstrip(".:!?") for match in LOCAL_PATH.findall(text))
+    # Placeholders and patterns such as ~/<name>, /home/$USER or *.conf name no single path.
+    return [path for path in found if not set(path) & set("<>{}$*…") and missing(path)]
 
 
 def check_memory_size(p: Profile, source: Source) -> Iterator[Finding]:
@@ -187,14 +188,14 @@ def check_memory_size(p: Profile, source: Source) -> Iterator[Finding]:
 def check_statements(p: Profile) -> Iterator[Finding]:
     """Repeated and possibly contradictory statements across everything always in the prompt."""
     units = [
-        (f"{source.label}:{line}", text, words(text))
+        (f"{source.label}:{line}", text, words(text), bool(NEGATIVE.search(text)))
         for source in p.sources
         for line, text in source.units()
     ]
     groups: list[list[int]] = []
     for a, b in combinations(range(len(units)), 2):
-        (where_a, text_a, words_a), (where_b, text_b, words_b) = units[a], units[b]
-        if bool(NEGATIVE.search(text_a)) != bool(NEGATIVE.search(text_b)):
+        (where_a, text_a, words_a, not_a), (where_b, text_b, words_b, not_b) = units[a], units[b]
+        if not_a != not_b:
             core_a, core_b = words_a - POLARITY, words_b - POLARITY
             if min(len(core_a), len(core_b)) >= 2 and overlap(core_a, core_b) >= 0.6:
                 yield Finding(

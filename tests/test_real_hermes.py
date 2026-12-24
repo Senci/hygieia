@@ -61,6 +61,10 @@ def test_native_contract(tmp_path):
     listed = call("hermes", "cron", "list")
     assert "hygieia-weekly" in listed and "hygieia-monthly" in listed
     assert "already match" in hygieia("schedule", "--yes")
+    jobs = json.loads((home.root / "cron" / "jobs.json").read_text())["jobs"]
+    weekly = next(job["id"] for job in jobs if job["name"] == "hygieia-weekly")
+    call("hermes", "cron", "run", weekly)  # Hermes' own interpreter and environment
+    assert (home.root / "hygieia" / "snapshot.json").is_file()
     call("hermes", "config", "set", "skills.config.hygieia.weekly", "0 7 * * 5")
     call("hermes", "config", "set", "skills.config.hygieia.monthly", "")
     hygieia("schedule", "--yes")

@@ -20,7 +20,7 @@ for what a script can't see, such as vague or outdated rules.
 
 ## Install
 
-Needs Hermes 1.1 or newer. Python 3.11+ and PyYAML come with Hermes.
+Needs Hermes 1.1 or newer. Python 3.11+ and ruamel.yaml come with Hermes.
 
 From a clone, which also lets several profiles share one copy:
 
@@ -98,7 +98,7 @@ Run `schedule --yes` again after changing a setting. It creates, edits or remove
 | Calling `hermes` for the audit | Its commands write caches and logs, and can edit `config.yaml` in a new home |
 
 So Hygieia is one skill: short instructions, references that load only when needed, and a small script
-whose only dependency is PyYAML. It leaves to Hermes what Hermes already does: skill
+whose only dependency, ruamel.yaml, Hermes already includes. It leaves to Hermes what Hermes already does: skill
 edits and archiving (`skill_manage`, `hermes curator`), config writes (`hermes config`), scheduling
 (`hermes cron`), health checks (`hermes doctor`) and full backups (`hermes backup`).
 

@@ -53,7 +53,10 @@ def digest(text: str) -> str:
 
 def load(path: Path) -> str:
     """Exact text, keeping line endings, so a restore is byte-identical."""
-    return path.read_bytes().decode("utf-8")
+    try:
+        return path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError:
+        raise ChangeError(f"{path.name}: is not valid UTF-8") from None
 
 
 def edit(text: str, old: str, new: str) -> str:
@@ -316,7 +319,7 @@ def restore(profile: Profile, folder: Path, record: dict) -> list[str]:
         try:
             if digest(load(path)) != item["before"]:
                 replace(path, load(folder / f"{index}.before"), item["after"])
-        except (OSError, UnicodeDecodeError, ChangeError):
+        except (OSError, ChangeError):
             problems.append(item["file"])
     for item in reversed(record["config"]):
         try:

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import signal
@@ -33,22 +34,45 @@ from hyg import audit, changes, home, schedule  # noqa: E402
 from hyg.providers import PROVIDER_CHECKS  # noqa: E402
 
 
+def count(number: int, noun: str) -> str:
+    return f"{number:,} {noun}{'' if number == 1 else 's'}"
+
+
 def render(findings: list[audit.Finding]) -> str:
+    """One block per problem, naming the profiles and places that share it once."""
+    blocks: dict = {}
+    for f in findings:
+        block = blocks.setdefault((f.severity, f.check, f.fix), {})
+        block.setdefault((f.where, f.message), []).append(f.profile)
     lines = []
-    for finding in findings:
-        lines.append(f"{finding.severity.upper():<6} {finding.check} [{finding.profile}]")
-        lines.append(f"       {finding.where}: {finding.message}")
-        lines.append(f"       -> {finding.fix}")
+    for (severity, check, fix), places in blocks.items():
+        rows: dict = {}
+        for (where, message), profiles in places.items():
+            rows.setdefault((", ".join(profiles), message), []).append(where)
+        lines.append(f"{severity.upper():<6} {check}")
+        for (profiles, message), found in rows.items():
+            lines.append(f"       [{profiles}] {', '.join(found)}: {message}")
+        lines.append(f"       -> {fix}")
     return "\n".join(lines)
+
+
+def tally(findings: list[audit.Finding], noun: str = "problem") -> str:
+    """Counts the blocks that render() prints, not every place one problem shows up in."""
+    found = [severity for severity, _ in {(f.severity, f.check) for f in findings}]
+    parts = [f"{found.count(name)} {name}" for name in audit.SEVERITIES if name in found]
+    return f"{count(len(found), noun)} ({', '.join(parts)})" if found else f"no {noun}s"
 
 
 def render_overview(rows: list[dict]) -> str:
     lines = ["Profile, route and always-loaded characters (for tool schemas: hermes prompt-size):"]
     for row in rows:
-        chars = ", ".join(f"{key} {value:,}" for key, value in row["chars"].items())
+        chars = ", ".join(f"{key} {value:,}" for key, value in row["chars"].items() if value)
         route = f"{row['provider'] or 'auto'} / {row['model'] or 'default'}"
         lines.append(f"  {row['profile']}: {route} (set by {row['model_from']})")
-        lines.append(f"    {chars}; {row['skills']} skills; memory: {row['memory_provider']}")
+        skills = count(row["skills"], "skill")
+        lines.append(f"    {chars or 'no text'}; {skills}; memory: {row['memory_provider']}")
+        if row["routes"]:
+            lines.append("    " + "; ".join(f"{k}: {v}" for k, v in row["routes"].items()))
     return "\n".join(lines)
 
 
@@ -86,8 +110,8 @@ def report_new(findings: list[audit.Finding], base: Path) -> str:
             "Ask for the Hygieia upgrade check before relying on scheduled work."
         )
     if fresh:
-        older = len(findings) - len(fresh)
-        parts.append(f"Hygieia: {len(fresh)} new findings, {older} still open from before.")
+        older = tally([finding for finding in findings if finding.id in known])
+        parts.append(f"Hygieia: {tally(fresh, 'new problem')}. Still open from before: {older}.")
         parts.append(render(fresh))
     snapshot = {"hermes": current, "findings": sorted(finding.id for finding in findings)}
     changes.private_dir(path.parent)
@@ -110,7 +134,8 @@ def run_audit(args, active: home.Profile, profiles: list[home.Profile]) -> str:
     if args.json:
         items = [{"id": f.id, **{k: v for k, v in vars(f).items() if k != "key"}} for f in findings]
         return json.dumps({"profiles": rows, "findings": items}, indent=2, ensure_ascii=False)
-    return f"{render_overview(rows)}\n\n{render(findings) or 'No findings.'}"
+    report = f"{tally(findings)}:\n\n{render(findings)}" if findings else "No findings."
+    return f"{render_overview(rows)}\n\n{report}"
 
 
 def run_apply(args, active: home.Profile, profiles: list[home.Profile]) -> str:
@@ -185,8 +210,11 @@ def main(argv: list[str] | None = None) -> int:
     except (changes.ChangeError, OSError) as exc:
         print(f"Refused: {exc}", file=sys.stderr)
         return 1
-    if text:
-        print(text)
+    try:
+        if text:
+            print(text, flush=True)
+    except BrokenPipeError:  # the reader, such as `head`, has seen enough
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     return 0
 
 

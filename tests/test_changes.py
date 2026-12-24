@@ -437,3 +437,25 @@ def test_a_timeout_during_apply_undoes_it(home, tmp_path, number):
     assert "careful" in (home.root / "SOUL.md").read_text()
     (record,) = (home.root / "hygieia" / "changes").glob("*/change.json")
     assert json.loads(record.read_text())["status"] == "undone"
+
+
+def test_windows_line_endings_are_kept(home, apply):
+    soul = home.write("SOUL.md", "One.\r\nTwo.\r\nThree.\r\n")
+    memory = home.write("memories/MEMORY.md", "a fact\r\n§\r\nb fact\r\n§\r\nc fact")
+    code, _, err = apply(
+        edit("One.\nTwo.", "1.\n2."), edit("b fact", "", "memories/MEMORY.md"), yes=True
+    )
+    assert code == 0, err
+    assert soul.read_bytes() == b"1.\r\n2.\r\nThree.\r\n"
+    assert memory.read_bytes().decode() == "a fact\r\n§\r\nc fact"
+
+
+def test_all_problems_of_a_plan_are_listed(home, apply, hermes):
+    err = apply(edit("absent", "x"), edit("careful", "calm"), tune("model", None, "x"))[2]
+    assert "change 1" in err and "change 3" in err and "change 2" not in err
+
+
+def test_preview_shows_what_a_change_saves(home, apply):
+    home.write("memories/USER.md", "Likes tea.\n§\nHas a cat.")
+    out = apply(edit("Likes tea.", "", "memories/USER.md"), yes=False)[1]
+    assert "size   memories/USER.md: 23 -> 10 of 1,375 characters" in out

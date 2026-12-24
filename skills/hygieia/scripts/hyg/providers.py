@@ -43,25 +43,6 @@ REASONING_IN_REPLY = re.compile(
 )
 
 
-def routes(p: Profile) -> Iterator[tuple[str, str, str]]:
-    """(config key, provider, model) for every model slot the profile sets."""
-
-    def slot(key: str, node, provider: str = "provider", model: str = "model"):
-        if isinstance(node, dict) and (node.get(provider) or node.get(model)):
-            yield key, str(node.get(provider) or ""), str(node.get(model) or "")
-
-    yield from slot("model", p.get("model"), model="default")
-    yield from slot("delegation", p.get("delegation"))
-    yield from slot("cron", p.get("cron"), provider="model_provider")
-    yield from slot("fallback_model", p.get("fallback_model"))
-    chain = p.get("fallback_providers", [])
-    for index, node in enumerate(chain if isinstance(chain, list) else []):
-        yield from slot(f"fallback_providers.{index}", node)
-    auxiliary = p.get("auxiliary", {})
-    for task, node in auxiliary.items() if isinstance(auxiliary, dict) else ():
-        yield from slot(f"auxiliary.{task}", node)
-
-
 @cache
 def claude_cli() -> tuple[str | None, tuple[int, ...] | None]:
     """(path, version) of the Claude Code CLI, searched the way the plugin does."""
@@ -82,7 +63,7 @@ def claude_cli() -> tuple[str | None, tuple[int, ...] | None]:
 def check_claude(p: Profile) -> Iterator[Finding]:
     slots = [
         (key, provider, model.lower().replace(".", "-"))
-        for key, provider, model in routes(p)
+        for key, provider, model in p.routes
         if "claude" in model.lower() or provider == "anthropic" or CLAUDE_SUBSCRIPTION in provider
     ]
     if not slots:

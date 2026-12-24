@@ -26,12 +26,13 @@ the skill, check that it loads, and only then remove the original with `apply`.
   A missing path may be an unmounted drive.
 - **Broken entry:** a memory entry that starts mid-sentence was probably split at a `§` in its own text.
   Rejoin it and write "section" instead.
-- **Model rules:** compare what the user allows (providers, free or paid) with the models that `delegation`,
-  `auxiliary`, fallbacks and cron jobs really use. The main model can comply while subagents don't.
+- **Model rules:** compare what the user allows (providers, free or paid) with every model in the audit
+  overview. The main model can comply while subagents, fallbacks or jobs don't. Without a fallback line, a
+  scheduled job has nothing to switch to when its provider fails.
 - **Jobs:** compare `hermes -p NAME cron list --all` with what `SOUL.md` and memory claim. Look for a paused or
   failing job behind a "refreshed daily", and for a running job whose output nobody gets.
-- **Unused tools:** show that a toolset is unused before you propose to turn it off, for example that no
-  Kanban card was ever assigned to the profile.
+- **Unused tools:** show that a toolset is unused before you propose to turn it off. For Kanban, run
+  `hermes kanban --board SLUG list --assignee NAME --archived` for each board in `hermes kanban boards list --all`.
 - **Prompt style:** change wording only for a behavior the user has actually seen. Working prompts
   don't need a rewrite because a new model came out.
 - **Skills:** the trigger must fit in the part of the description the model sees, 60 characters unless

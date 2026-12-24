@@ -16,7 +16,18 @@ from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
 
-from .home import MEMORY, SOUL, USER, Profile, Source, leaves, lookup, read_text, strings
+from .home import (
+    CONFIG_PROMPTS,
+    MEMORY,
+    SOUL,
+    USER,
+    Profile,
+    Source,
+    leaves,
+    lookup,
+    read_text,
+    strings,
+)
 
 SEVERITIES = ("high", "medium", "low", "info")
 MEMORY_LIMITS = {
@@ -27,19 +38,33 @@ CONTEXT_FLOOR = 20_000  # smallest dynamic cap Hermes applies to a context file
 SKILL_MAX_LINES = 500  # Agent Skills specification
 
 SECRET_KEY = re.compile(
-    r"(?:^|[._-])(?:api_?key|access_?key|token|secret|password|passwd)$", re.IGNORECASE
+    r"(?:^|[._-])(?:api_?keys?|access_?key|private_?key|token|secret|password|passwd|passphrase)$",
+    re.IGNORECASE,
 )
+# Formats that Hermes 1.1.0 redacts (agent/redact.py), at lengths that names in prose don't reach.
 SECRET_TEXT = re.compile(
-    r"\b(?:sk-[\w-]{20,}|gh[pousr]_\w{30,}|github_pat_\w{30,}|glpat-[\w-]{20,}|AKIA[0-9A-Z]{16}"
-    r"|xox[abprs]-[\w-]{20,}|AIza[\w-]{35}|\d{8,10}:[\w-]{35})\b"
+    r"(?<![\w-])(?:"
+    r"(?:sk|nvapi|GOCSPX|pypi|tvly|xapp|xox[a-eprs]|gl(?:pat|oas|dt|rt|rtr|cbt|ptt|ft|imt|agent|soat))"
+    r"-(?=[\w-]*\d)[\w-]{20,}"
+    r"|(?:pplx|fc|hsk|xai|fw)-[A-Za-z0-9]{20,}"
+    r"|(?:gh[opusr]|hf|gsk|sk|[sr]k_live|sk_test|fal|bb_live|r8|npm|do[op]_v1|exa|syt|mem0|brv|ntn|fw"
+    r"|fpk|glsa)_[A-Za-z0-9]{20,}"
+    r"|github_pat_\w{30,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|\d{8,10}:[\w-]{35}"
+    r"|SG\.[\w-]{20,}\.[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,})"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer [\w.~+/-]{16,}|://[^\s/:@]+:[^\s/:@$]{6,}@"
 )
-NO_SECRET = re.compile(r"(?:no-key-required|not-needed|lm-studio|dummy[\w-]*)$", re.IGNORECASE)
+# Placeholders, and paths to a key file.
+NO_SECRET = re.compile(
+    r"(?:no-key-required|not-needed|lm-studio|dummy[\w-]*)$|~/|/[\w.-]+/", re.IGNORECASE
+)
 ENV_REF = re.compile(r"\$\{(\w+)\}")
 LOCAL_PATH = re.compile(
     r"(?<![\w/.:~$}>-])(?:~/|/(?:home|Users)/[^\s/]+/|/(?:etc|opt|srv|mnt|media|run|var|usr)/)"
     r"[^\s\"'`()\[\],;|]+"
 )
+# Where drives are mounted. Without the drive nothing can be said about a path on it.
+DRIVES = re.compile(r"(?:/run/media/[^/]+|/media/[^/]+|/mnt)/[^/]+")
+JOB_HEALTHY = {"", "ok", "delivery_queued"}
 SKILL_LINK = re.compile(r"(?<![\w/.-])(?:references|scripts|templates|assets)/[\w./-]+\.\w+")
 NEGATIVE = re.compile(
     r"\b(?:never|don['\u2019]?t|do not|avoid|must not|no longer|stop)\b", re.IGNORECASE
@@ -70,11 +95,6 @@ def words(text: str) -> set[str]:
 
 def overlap(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b) if a and b else 0.0
-
-
-def listing(names: list[str], limit: int = 8) -> str:
-    rest = len(names) - limit
-    return ", ".join(names[:limit]) + (f" and {rest} more" if rest > 0 else "")
 
 
 def check_access(p: Profile) -> Iterator[Finding]:
@@ -153,24 +173,10 @@ def check_instructions(p: Profile) -> Iterator[Finding]:
             )  # fmt: skip
     cap = p.limit("context_file_max_chars", 0)
     for source in p.sources:
-        for number, line in enumerate(source.text.splitlines(), 1):
-            if SECRET_TEXT.search(line):
-                yield Finding(
-                    "high", "instructions-secret", p.name, f"{source.label}:{number}",
-                    "looks like a credential; it is sent to the model in every session",
-                    "Move it to .env, then rotate it.", key=source.label,
-                )  # fmt: skip
-        for number, text in source.units():
-            if missing := dead_paths(text):
-                yield Finding(
-                    "low", "path-missing", p.name, f"{source.label}:{number}",
-                    f"path {', '.join(map(str, missing))} in this statement is not on this machine",
-                    "Update or remove the statement.",
-                    key=" ".join([source.label, *missing.values()]),
-                )  # fmt: skip
+        yield from check_text(p, source)
         if source.label in MEMORY_LIMITS:
             yield from check_memory_size(p, source)
-        elif len(source.text) > (cap or CONTEXT_FLOOR):
+        elif source.path.name != "config.yaml" and len(source.text) > (cap or CONTEXT_FLOOR):
             effect = "is truncated" if cap else "may be truncated on small-context models"
             yield Finding(
                 "medium" if cap else "low", "instructions-long", p.name, source.label,
@@ -188,14 +194,62 @@ def check_instructions(p: Profile) -> Iterator[Finding]:
             )  # fmt: skip
 
 
+def check_text(p: Profile, source: Source) -> Iterator[Finding]:
+    for number, line in enumerate(source.text.splitlines(), 1):
+        if SECRET_TEXT.search(line):
+            yield Finding(
+                "high", "instructions-secret", p.name, f"{source.label}:{number}",
+                "looks like a credential, and is sent to the model",
+                "Move it to .env, then rotate it.", key=source.label,
+            )  # fmt: skip
+    for number, text in source.units():
+        if missing := dead_paths(text):
+            yield Finding(
+                "low", "path-missing", p.name, f"{source.label}:{number}",
+                f"path {', '.join(map(str, missing))} in this statement is not on this machine",
+                "Update or remove the statement.",
+                key=" ".join([source.label, *missing.values()]),
+            )  # fmt: skip
+
+
+def check_jobs(p: Profile) -> Iterator[Finding]:
+    """`hermes cron doctor` says more about active jobs, but skips paused ones."""
+    where = "cron/jobs.json"
+    if p.jobs is None:
+        yield Finding(
+            "medium", "jobs-unreadable", p.name, where, "could not be read, so no job was checked",
+            "Run `hermes cron doctor` for this profile.",
+        )  # fmt: skip
+    for job in p.jobs or []:
+        label = f"{where}: {job.get('name') or job['id']}"
+        if prompt := "".join(strings(job.get("prompt"))):
+            yield from check_text(p, Source(label, p.path / where, prompt))
+        status = str(job.get("last_status") or "").lower()
+        if status not in JOB_HEALTHY:
+            active = job.get("enabled") is not False
+            outcome = "report was not delivered" if status == "delivery_failed" else "run failed"
+            yield Finding(
+                "medium" if active else "low", "job-failed", p.name, label,
+                f"its last {outcome}" + ("" if active else ", and it is switched off"),
+                "See `hermes -p PROFILE cron list --all`, then repair, resume or remove it.",
+            )  # fmt: skip
+
+
+def unmounted(path: str) -> bool:
+    drive = DRIVES.match(path)
+    return bool(drive) and not (os.path.isdir(drive[0]) and os.listdir(drive[0]))
+
+
 def dead_paths(text: str) -> dict[int, str]:
     """Missing local paths by their position in the text, counted from 1."""
 
     def missing(value: str) -> bool:
         path = Path(os.path.expanduser(value))
         try:
+            if os.path.lexists(path) or unmounted(value):
+                return False
             # The match ends at a space, so "Application" may be "Application Support".
-            return not os.path.lexists(path) and not any(path.parent.glob(f"{path.name} *"))
+            return not any(path.parent.glob(f"{path.name} *"))
         except (OSError, ValueError):
             return False
 
@@ -279,6 +333,15 @@ def check_skills(p: Profile) -> Iterator[Finding]:
                 "Rename or remove one.",
             )  # fmt: skip
 
+    for folder in strings(p.get("skills.external_dirs")):
+        if not p.resolve(folder).is_dir():
+            yield Finding(
+                "medium", "skill-folder-missing", p.name, "config.yaml: skills.external_dirs",
+                f"{folder} does not exist, so its skills are not available",
+                "Correct the path or remove it from the list.", key=folder,
+            )  # fmt: skip
+
+    width = p.limit("skills.index_desc_limit", 60)
     own = [skill for skill in p.skills if skill.owner in ("user", "external")]
     for skill in own:
         if skill.error:
@@ -295,19 +358,18 @@ def check_skills(p: Profile) -> Iterator[Finding]:
                 f"refers to missing files: {', '.join(sorted(links))}", "Restore or unlink them.",
             )  # fmt: skip
 
-    if long := sorted(s.name for s in own if s.body.count("\n") > SKILL_MAX_LINES):
-        yield Finding(
-            "low", "skill-long", p.name, "skills",
-            f"{len(long)} skills load more than {SKILL_MAX_LINES} lines at once: {listing(long)}",
-            "Move detail into references/.", key=" ".join(long),
-        )  # fmt: skip
-    width = p.limit("skills.index_desc_limit", 60)
-    if cut := sorted(skill.name for skill in own if len(skill.description) > width):
-        yield Finding(
-            "low", "skill-description-cut", p.name, "skills",
-            f"{len(cut)} descriptions exceed the {width} characters the model sees: {listing(cut)}",
-            "Put the trigger first and shorten them.", key=" ".join(cut),
-        )  # fmt: skip
+        if skill.body.count("\n") > SKILL_MAX_LINES:
+            yield Finding(
+                "low", "skill-long", p.name, label(skill),
+                f"loads more than {SKILL_MAX_LINES} lines at once",
+                "Move detail into references/.",
+            )  # fmt: skip
+        if len(skill.description) > width:
+            yield Finding(
+                "low", "skill-description-cut", p.name, label(skill),
+                f"description is longer than the {width} characters the model sees",
+                "Put the trigger first and shorten it.",
+            )  # fmt: skip
 
     bodies = [(skill, words(skill.body)) for skill in p.skills]
     for (a, words_a), (b, words_b) in combinations(bodies, 2):
@@ -329,19 +391,20 @@ def check_across(profiles: list[Profile]) -> Iterator[Finding]:
             if skill.owner == "user":
                 real = os.path.realpath(skill.path)
                 copies[skill.name].append((profile.name, skill.body.strip(), real))
-    groups = defaultdict(list)
     for name, found in sorted(copies.items()):
-        owners = sorted({profile for profile, _, _ in found})
-        if len(owners) > 1 and len({real for _, _, real in found}) > 1:  # not links to one skill
-            same = len({body for _, body, _ in found}) == 1
-            groups[same, ", ".join(owners)].append(name)
-    for (same, owners), names in groups.items():
+        versions = defaultdict(set)
+        for profile, body, _ in found:
+            versions[body].add(profile)
+        owners = ", ".join(sorted(set().union(*versions.values())))
+        if len({real for _, _, real in found}) == 1 or ", " not in owners:
+            continue  # links to one skill, or copies inside one profile
+        same = len(versions) == 1
+        groups = " / ".join(sorted(", ".join(sorted(names)) for names in versions.values()))
         yield Finding(
-            "info" if same else "low", "skill-copied" if same else "skill-drifted", "all", owners,
-            f"{len(names)} skills are {'identical copies' if same else 'copies that differ'}: "
-            + listing(names),
+            "info" if same else "low", "skill-copied" if same else "skill-drifted", "all", name,
+            f"identical copies in {owners}" if same else f"{len(versions)} versions: {groups}",
             "Share one copy through skills.external_dirs, if they should stay equal.",
-            key=" ".join([owners, *names]),
+            key=f"{name} {owners}",
         )  # fmt: skip
 
 
@@ -350,6 +413,7 @@ CHECKS = (
     check_config,
     check_permissions,
     check_instructions,
+    check_jobs,
     check_statements,
     check_skills,
 )
@@ -370,7 +434,7 @@ def audit(profiles: list[Profile], provider_checks=()) -> list[Finding]:
             fix = "Look for an unusual or unreadable file in this profile."
             found.append(Finding("medium", "check-failed", name, check.__name__, problem, fix))
     unique = {finding.id: finding for finding in found}
-    return sorted(unique.values(), key=lambda f: (SEVERITIES.index(f.severity), f.profile, f.check))
+    return sorted(unique.values(), key=lambda f: (SEVERITIES.index(f.severity), f.check, f.profile))
 
 
 def overview(p: Profile) -> dict:
@@ -385,11 +449,17 @@ def overview(p: Profile) -> dict:
         "model_from": p.origin("model.default"),
         "provider": p.get("model.provider"),
         "provider_from": p.origin("model.provider"),
+        "routes": {
+            key: f"{provider or 'auto'} / {model or 'default'}"
+            for key, provider, model in p.routes
+            if key != "model" and (model or provider != "auto")
+        },
         "memory_provider": p.get("memory.provider") or "built-in",
         "chars": {
             "soul": sizes.pop(SOUL, 0),
             "memory": sizes.pop(MEMORY, 0),
             "user": sizes.pop(USER, 0),
+            "config": sum(sizes.pop(f"config.yaml: {key}", 0) for key in CONFIG_PROMPTS),
             "project_context": sum(sizes.values()),
             "skill_index_estimate": sum(index.values()),
         },

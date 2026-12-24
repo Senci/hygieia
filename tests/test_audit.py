@@ -1,8 +1,12 @@
 import json
 import os
+import re
+import subprocess
+import sys
 import time
 
 import pytest
+from conftest import SKILL
 
 TOKEN = "sk-" + "a1B2" * 8
 
@@ -181,7 +185,7 @@ def test_skill_problems(home, findings, tmp_path):
     assert found["skill-duplicate"][0]["where"] == "skills/twin-a, skills/twin-b"
     assert "only the first is used" in found["skill-shadowed"][0]["message"]
     assert found["skill-ambiguous"][0]["where"] == "skills/x/same, skills/y/same"
-    assert found["skill-description-cut"][0]["message"].endswith("wordy")
+    assert found["skill-description-cut"][0]["where"] == "skills/wordy"
     assert found["skill-invalid"][0]["where"] == "skills/broken"
     (link,) = found["skill-broken-link"]
     assert link["where"] == "skills/linked" and "references/gone.md" in link["message"]
@@ -199,9 +203,10 @@ def test_copies_across_profiles(home, findings):
         home.skill("same", profile=name)
         home.skill("drift", f"Body {name}.", profile=name)
     found = findings()
-    assert found["skill-copied"][0]["where"] == "one, two"
-    assert found["skill-copied"][0]["message"].endswith("identical copies: same")
-    assert found["skill-drifted"][0]["message"].endswith("differ: drift")
+    assert found["skill-copied"][0]["where"] == "same"
+    assert found["skill-copied"][0]["message"].endswith("identical copies in one, two")
+    assert found["skill-drifted"][0]["where"] == "drift"
+    assert found["skill-drifted"][0]["message"].endswith("versions: one / two")
     assert "skill-copied" not in findings("--profile", "one")
 
 
@@ -209,13 +214,17 @@ def test_new_reports_once_and_survives_line_shifts(home, run):
     text = "- Sam often dictates messages.\n- Sam often dictates his messages.\n"
     home.write("SOUL.md", text)
     out = run("audit", "--new")[1]
-    assert "1 new findings" in out and out.startswith("Report only.")
+    assert "1 new problem (" in out and out.startswith("Report only.")
     assert run("audit", "--new")[1] == ""
     home.write("SOUL.md", "- Something else first.\n" + text)
     assert run("audit", "--new")[1] == ""
     home.write("SOUL.md", text + "- See /home/nobody/gone.\n")
     out = run("audit", "--new")[1]
-    assert "path-missing" in out and "duplicate-statement" not in out and "1 still open" in out
+    assert (
+        "path-missing" in out
+        and "duplicate-statement" not in out
+        and "before: 1 problem (1 medium)" in out
+    )
 
 
 def test_new_announces_a_hermes_upgrade_once(home, run, monkeypatch):
@@ -347,3 +356,150 @@ def test_linked_skills_are_not_copies(home, findings, tmp_path):
         for skill in (shared, package):
             (home.path(name) / "skills" / skill.parent.name).symlink_to(skill.parent)
     assert findings() == {}  # also no advice about a description the user cannot edit
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "hf_" + "aB3" * 12,
+        "gsk_" + "aB3" * 17,
+        "nvapi-" + "aB3" * 20,
+        "xai-" + "aB3" * 26,
+        "pplx-" + "aB3" * 16,
+        "sk-or-v1-" + "a1" * 32,
+        "sk_" + "a1" * 24,
+        "tvly-dev-" + "aB3" * 10,
+        "fw_" + "aB3" * 10,
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0." + "aB3" * 14,
+    ],
+)
+def test_keys_of_common_providers_are_recognized(home, findings, key):
+    home.write("SOUL.md", f"Log in with {key} first.\n")
+    home.config({"tts": {"extra": key}})
+    assert set(findings()) == {"instructions-secret", "config-secret"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Call hf_hub_download_with_retries_v2_and_cache_results2 there.",
+        "Read global-configuration-v2-for-every-profile and glibc-2-31-something-longer.",
+        "The npm_config_registry_override_for_mirror1 variable and sk_learn_pipeline_builder_v2.",
+        "Follow ask-the-user-before-you-commit-anything-2.",
+    ],
+)
+def test_long_names_are_not_credentials(home, findings, text):
+    home.write("SOUL.md", text + "\n")
+    assert findings() == {}
+
+
+def test_more_names_for_credentials(home, findings):
+    keys = {"api_keys": ["abcdefgh1234"], "private_key": "abcdefgh1234", "passphrase": "abcdefgh1"}
+    home.config({"providers": {"x": keys, "y": {"private_key": "~/.ssh/id_ed25519"}}})
+    where = {item["where"].rpartition(".")[2] for item in findings()["config-secret"]}
+    assert where == set(keys)
+
+
+def test_a_new_finding_does_not_repeat_the_old_ones(home, run):
+    for name in ("old-a", "old-b"):
+        home.skill(name, description="d" * 61)
+    run("audit", "--new")
+    home.skill("fresh", description="d" * 61)
+    out = run("audit", "--new")[1]
+    assert "skills/fresh" in out and "old-a" not in out and "before: 1 problem (1 low)" in out
+
+
+def test_a_shared_problem_is_printed_once(home, run):
+    for name in ("one", "two"):
+        home.write("SOUL.md", "x", name)
+        for skill in ("a", "b"):
+            home.skill(skill, name, profile=name, description="d" * 61)
+    out = run("audit")[1]
+    assert out.count("skill-description-cut") == 1
+    assert "[one, two] skills/a, skills/b: " in out
+    assert "2 problems (2 low):" in out
+
+
+def test_prompt_text_in_the_config_is_audited(home, run, findings):
+    rule = "Always answer in short sentences please."
+    home.config({"agent": {"system_prompt": rule, "coding_instructions": ["One.", "Two."]}})
+    home.write("SOUL.md", f"- {rule}\n")
+    assert findings()["duplicate-statement"][0]["where"] == (
+        "SOUL.md:1, config.yaml: agent.system_prompt:1"
+    )
+    (profile,) = json.loads(run("audit", "--json")[1])["profiles"]
+    assert profile["chars"]["config"] == len(rule) + len("One.\nTwo.")
+    assert profile["chars"]["project_context"] == 0
+
+
+def test_every_model_route_is_shown(home, run):
+    home.config(
+        {
+            "model": {"default": "main", "provider": "p"},
+            "delegation": {"provider": "paid", "model": "helper"},
+            "auxiliary": {"vision": {"provider": "auto"}},
+        }
+    )
+    pinned = {"id": "1", "name": "digest", "provider": "other", "model": "small"}
+    home.write("cron/jobs.json", json.dumps({"jobs": [pinned]}))
+    out = run("audit")[1]
+    assert "delegation: paid / helper" in out and "job digest: other / small" in out
+    assert "vision" not in out  # auto means the main model
+
+
+def jobs(home, *items):
+    home.write(
+        "cron/jobs.json", json.dumps({"jobs": [{"id": "1", "name": "j", **i} for i in items]})
+    )
+
+
+def test_failed_jobs_are_reported_even_when_paused(home, run, findings):
+    jobs(home, {"last_status": "ok"}, {"last_status": "delivery_queued"}, {"last_status": None})
+    assert findings() == {}
+    jobs(home, {"last_status": "error", "last_error": "zebra"})
+    (found,) = findings()["job-failed"]
+    assert found["severity"] == "medium" and found["where"] == "cron/jobs.json: j"
+    jobs(home, {"last_status": "error", "last_error": "zebra", "enabled": False})
+    assert findings()["job-failed"][0]["severity"] == "low"
+    assert "zebra" not in run("audit")[1]
+    jobs(home, {"last_status": "delivery_failed"})
+    assert "not delivered" in findings()["job-failed"][0]["message"]
+    home.write("cron/jobs.json", "[")
+    assert list(findings()) == ["jobs-unreadable"]
+
+
+def test_job_prompts_are_checked(home, findings):
+    jobs(home, {"prompt": f"Open /home/nobody/gone with {TOKEN}."})
+    found = findings()
+    assert found["path-missing"][0]["where"] == "cron/jobs.json: j:1"
+    assert found["instructions-secret"][0]["where"] == "cron/jobs.json: j:1"
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mount points")
+def test_nothing_is_said_about_a_drive_that_is_not_mounted(home, findings, monkeypatch, tmp_path):
+    home.write("SOUL.md", "Media is in /run/media/nobody/nas/films and /mnt/nowhere/x.\n")
+    assert findings() == {}
+    (tmp_path / "disk").mkdir()
+    monkeypatch.setattr("hyg.audit.DRIVES", re.compile(re.escape(str(tmp_path)) + r"/[^/]+"))
+    home.write("SOUL.md", f"Media is in {tmp_path}/disk/films.\n")
+    assert findings() == {}  # an empty mount point
+    (tmp_path / "disk" / "music").mkdir()
+    assert "path-missing" in findings()
+
+
+def test_missing_shared_skill_folder(home, findings, tmp_path):
+    home.config({"skills": {"external_dirs": [str(tmp_path / "gone")]}})
+    assert "gone" in findings()["skill-folder-missing"][0]["message"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX pipes")
+def test_a_closed_pipe_is_not_an_error_message(home):
+    read, write = os.pipe()
+    os.close(read)
+    script = str(SKILL / "scripts" / "hygieia.py")
+    env = {**os.environ, "HERMES_HOME": str(home.root)}
+    result = subprocess.run(
+        [sys.executable, script, "audit"], stdout=write, stderr=subprocess.PIPE, env=env
+    )
+    os.close(write)
+    assert result.stderr == b""

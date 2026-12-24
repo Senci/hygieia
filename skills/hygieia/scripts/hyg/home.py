@@ -25,6 +25,7 @@ IDENTITY_FILES = ("config.yaml", ".env", SOUL, "profile.yaml", "auth.json", "sta
 CONTEXT_FILES = ("AGENTS.override.md", "AGENTS.md", "CLAUDE.md", ".cursorrules")
 SKIPPED_DIRS = {"node_modules", "site-packages", "venv", "__pycache__"}
 SKILL_SUPPORT_DIRS = {"references", "templates", "assets", "scripts"}
+CONFIG_PROMPTS = ("agent.system_prompt", "agent.environment_hint", "agent.coding_instructions")
 FALSY = {"", "0", "false", "no", "off"}
 THIS_PLATFORM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
 
@@ -145,7 +146,7 @@ def managed_dir() -> Path | None:
 
 @dataclass(frozen=True)
 class Source:
-    """One instruction file that is loaded into the prompt."""
+    """One text that goes into the prompt: a file, a config value or a job's prompt."""
 
     label: str
     path: Path
@@ -283,15 +284,56 @@ class Profile:
             enabled.append(USER)
         files = [(label, self.path / label) for label in enabled]
         files += [(str(path), path) for path in self.context[0]]
-        return [Source(label, path, text) for label, path in files if (text := read_text(path))]
+        found = [Source(label, path, text) for label, path in files if (text := read_text(path))]
+        path = self.path / "config.yaml"
+        texts = ((key, "\n".join(strings(self.get(key)))) for key in CONFIG_PROMPTS)
+        return found + [Source(f"{path.name}: {key}", path, text) for key, text in texts if text]
+
+    @cached_property
+    def jobs(self) -> list[dict] | None:
+        """All cron jobs, or None if the file cannot be read."""
+        path = self.path / "cron" / "jobs.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            jobs = data.get("jobs", []) if isinstance(data, dict) else data
+            if isinstance(jobs, dict):  # Hermes also accepts a mapping by ID
+                jobs = [{"id": key, **job} for key, job in jobs.items() if isinstance(job, dict)]
+            return [job for job in jobs if isinstance(job, dict) and job.get("id")]
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, TypeError):
+            return None
+
+    @cached_property
+    def routes(self) -> list[tuple[str, str, str]]:
+        """(config key or job, provider, model) for every model slot this profile sets."""
+
+        def add(key: str, node: Any, provider: str = "provider", model: str = "model") -> None:
+            if isinstance(node, dict) and (node.get(provider) or node.get(model)):
+                found.append((key, str(node.get(provider) or ""), str(node.get(model) or "")))
+
+        found: list[tuple[str, str, str]] = []
+        add("model", self.get("model"), model="default")
+        add("delegation", self.get("delegation"))
+        add("cron", self.get("cron"), provider="model_provider")
+        add("fallback_model", self.get("fallback_model"))
+        chain = self.get("fallback_providers", [])
+        for index, node in enumerate(chain if isinstance(chain, list) else []):
+            add(f"fallback_providers.{index}", node)
+        auxiliary = self.get("auxiliary", {})
+        for task, node in auxiliary.items() if isinstance(auxiliary, dict) else ():
+            add(f"auxiliary.{task}", node)
+        for job in self.jobs or []:
+            add(f"job {job.get('name') or job['id']}", job)
+        return found
+
+    def resolve(self, folder: str) -> Path:
+        return self.path / os.path.expandvars(os.path.expanduser(folder))
 
     @cached_property
     def skill_dirs(self) -> list[Path]:
-        def resolve(value: str) -> Path:
-            return self.path / os.path.expandvars(os.path.expanduser(value))
-
         configured = [self.get("skills.create_dir"), *strings(self.get("skills.external_dirs"))]
-        directories = [self.path / "skills", *map(resolve, strings(configured))]
+        directories = [self.path / "skills", *map(self.resolve, strings(configured))]
         unique: dict[str, Path] = {}
         for path in directories:
             unique.setdefault(os.path.realpath(path), path)

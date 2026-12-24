@@ -72,8 +72,8 @@ From the default profile the script sees all profiles. From a named profile it s
 1. **Audit.** Run `audit`. If the complaint is prompt size, also run `hermes -p NAME prompt-size` and start
    with the largest block, which is often tool schemas. Done when you have the overview and every finding.
 2. **Judge.** Open the cited lines with `read_file`. Matches are by wording, so they are only candidates.
-   Then read each `SOUL.md`, memory file, project context file and the `prompt` fields in `cron/jobs.json`,
-   and compare them with each other. The script misses paraphrases, longer contradictions, other languages'
+   Then read each `SOUL.md`, memory file, project context file, prompt text in `config.yaml` (counted as
+   `config`) and `prompt` in `cron/jobs.json`, and compare them with each other. The script misses paraphrases, longer contradictions, other languages'
    negations, vague rules, outdated facts, and guidance in the wrong place. Done when every finding is
    accepted or dismissed with a reason. Dismissals aren't stored, so the first weekly report repeats them.
 3. **Propose.** Read `references/optimize.md` for placement rules and the plan format. List each change

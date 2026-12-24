@@ -35,6 +35,8 @@ What is shared:
 
 ## Instructions
 
+- `agent.system_prompt`, `agent.environment_hint` and `agent.coding_instructions` in `config.yaml` add text
+  too. A chosen `display.personality` replaces `agent.system_prompt`.
 - `SOUL.md` comes only from the profile home, never from the working directory.
 - One project context type loads: `.hermes.md` or `HERMES.md` (nearest, up to the git root), then
   `AGENTS.md` (all of them from the git root down to the working directory), then `CLAUDE.md`, then

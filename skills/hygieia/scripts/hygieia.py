@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Hygieia: audit Hermes profiles, and apply or undo reviewed changes.
 
-`audit` only reads; with --new it also remembers what it reported.
+`audit` only reads; with --new it also remembers what it reported. `dismiss` hides judged findings.
 `apply`, `rollback` and `schedule` preview unless given --yes.
 """
 
@@ -30,7 +30,7 @@ except ImportError:
         "HERMES_HOME/installs/*/environments/*/venv/bin/python, or: pip install ruamel.yaml"
     )
 
-from hyg import audit, changes, home, schedule  # noqa: E402
+from hyg import audit, changes, dismissed, home, schedule  # noqa: E402
 from hyg.providers import PROVIDER_CHECKS  # noqa: E402
 
 
@@ -102,6 +102,9 @@ def report_new(findings: list[audit.Finding], base: Path) -> str:
     except (OSError, ValueError, KeyError, TypeError):
         known, version = set(), None
     current = hermes_version() or version
+    everything = findings
+    hidden = dismissed.load(base)
+    findings = [finding for finding in everything if finding.id not in hidden]
     fresh = [finding for finding in findings if finding.id not in known]
     parts = []
     if version and current != version:
@@ -113,29 +116,66 @@ def report_new(findings: list[audit.Finding], base: Path) -> str:
         older = tally([finding for finding in findings if finding.id in known])
         parts.append(f"Hygieia: {tally(fresh, 'new problem')}. Still open from before: {older}.")
         parts.append(render(fresh))
-    snapshot = {"hermes": current, "findings": sorted(finding.id for finding in findings)}
+    snapshot = {"hermes": current, "findings": sorted(finding.id for finding in everything)}
     changes.private_dir(path.parent)
     changes.write(path, json.dumps(snapshot, indent=2) + "\n")
     return "\n\n".join([REPORT_ONLY, *parts]) if parts else ""
 
 
-def run_audit(args, active: home.Profile, profiles: list[home.Profile]) -> str:
+def scope(args, profiles: list[home.Profile]) -> list[home.Profile]:
+    """Limit an audit to --profile, and let its sessions start in --cwd."""
     if args.profile:
-        if args.new:
-            raise changes.ChangeError("--new covers the whole home; use it without --profile")
         unknown = set(args.profile) - {profile.name for profile in profiles}
         if unknown:
             raise changes.ChangeError(f"not in scope: {', '.join(sorted(unknown))}")
         profiles = [profile for profile in profiles if profile.name in args.profile]
+    if args.cwd:
+        if not args.cwd.is_dir():
+            raise changes.ChangeError(f"no such folder: {args.cwd}")
+        for profile in profiles:
+            profile.working_dir = args.cwd.resolve()
+    return profiles
+
+
+def run_audit(args, active: home.Profile, profiles: list[home.Profile]) -> str:
+    if args.new and (args.profile or args.cwd):
+        raise changes.ChangeError("--new covers the whole home; use it without --profile or --cwd")
+    profiles = scope(args, profiles)
     findings = audit.audit(profiles, PROVIDER_CHECKS)
     if args.new:
         return report_new(findings, active.path)
     rows = [audit.overview(profile) for profile in profiles]
+    hidden = dismissed.load(active.path)
     if args.json:
-        items = [{"id": f.id, **{k: v for k, v in vars(f).items() if k != "key"}} for f in findings]
+        items = [
+            {
+                "id": f.id,
+                **{k: v for k, v in vars(f).items() if k != "key"},
+                "dismissed": hidden[f.id]["reason"] if f.id in hidden else None,
+            }
+            for f in findings
+        ]
         return json.dumps({"profiles": rows, "findings": items}, indent=2, ensure_ascii=False)
-    report = f"{tally(findings)}:\n\n{render(findings)}" if findings else "No findings."
-    return f"{render_overview(rows)}\n\n{report}"
+    shown = [finding for finding in findings if finding.id not in hidden]
+    parts = [render_overview(rows)]
+    parts.append(f"{tally(shown)}:\n\n{render(shown)}" if shown else "No findings.")
+    if len(shown) < len(findings):
+        parts.append(f"Not shown: {len(findings) - len(shown)} dismissed. `dismiss` lists them.")
+    return "\n\n".join(parts)
+
+
+def run_dismiss(args, active: home.Profile, profiles: list[home.Profile]) -> str:
+    base = active.path
+    if not args.check:
+        return dismissed.listing(dismissed.load(base, strict=True))
+    if args.undo:
+        return dismissed.undo(base, args.check, args.where)
+    if not (args.reason or "").strip():
+        raise changes.ChangeError("say why with --reason")
+    hidden = dismissed.load(base, strict=True)
+    found = audit.audit(scope(args, profiles), PROVIDER_CHECKS)
+    found = [f for f in found if f.check == args.check and args.where in f.where]
+    return dismissed.add(base, [f for f in found if f.id not in hidden], args.reason.strip())
 
 
 def run_apply(args, active: home.Profile, profiles: list[home.Profile]) -> str:
@@ -170,17 +210,31 @@ def run_schedule(args, active: home.Profile, profiles: list[home.Profile]) -> st
     return schedule.schedule(active, args.yes)
 
 
+def add_scope(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--profile", action="append", help="limit to this profile (repeatable)")
+    parser.add_argument("--cwd", type=Path, help="as if sessions started in this project folder")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="hygieia.py", description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
 
     sub = commands.add_parser("audit", help="report findings; changes nothing")
-    sub.add_argument("--profile", action="append", help="limit to this profile (repeatable)")
+    add_scope(sub)
     sub.add_argument("--home", type=Path, help="audit another home, such as a restored backup")
     output = sub.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true", help="machine-readable output")
     output.add_argument("--new", action="store_true", help="only news since the last --new run")
     sub.set_defaults(run=run_audit)
+
+    sub = commands.add_parser("dismiss", help="stop reporting a judged problem, or list those")
+    sub.add_argument("check", nargs="?", help="name of the check, such as skill-long")
+    sub.add_argument("--where", default="", help="only places that contain this text")
+    add_scope(sub)
+    how = sub.add_mutually_exclusive_group()
+    how.add_argument("--reason", help="why this is fine; shown in the list")
+    how.add_argument("--undo", action="store_true", help="report it again")
+    sub.set_defaults(run=run_dismiss)
 
     sub = commands.add_parser("apply", help="preview or apply a plan file")
     sub.add_argument("plan", help="JSON plan, or - for stdin")

@@ -386,6 +386,7 @@ def test_keys_of_common_providers_are_recognized(home, findings, key):
         "Read global-configuration-v2-for-every-profile and glibc-2-31-something-longer.",
         "The npm_config_registry_override_for_mirror1 variable and sk_learn_pipeline_builder_v2.",
         "Follow ask-the-user-before-you-commit-anything-2.",
+        "Clone https://<username>:<token>@github.com/owner/repo.git instead.",
     ],
 )
 def test_long_names_are_not_credentials(home, findings, text):
@@ -503,3 +504,86 @@ def test_a_closed_pipe_is_not_an_error_message(home):
     )
     os.close(write)
     assert result.stderr == b""
+
+
+def test_credentials_in_own_skills(home, run, findings):
+    home.skill("deploy", f"Log in with {TOKEN}.")
+    home.write("skills/deploy/references/setup.md", f"Token: {TOKEN}\n")
+    home.skill("docs", "Set GITHUB_TOKEN=ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx first.")
+    where = [item["where"] for item in findings()["skill-secret"]]
+    assert where == ["skills/deploy/SKILL.md:5", "skills/deploy/references/setup.md:1"]
+    assert TOKEN not in run("audit")[1]
+
+
+@pytest.mark.parametrize(
+    ("one", "other"),
+    [
+        ("Never use emoji in replies.", "Use emoji in replies when it helps."),
+        ("Deploy only after approval from Sam.", "Deploy without approval from Sam."),
+    ],
+)
+def test_opposite_rules_of_unequal_length(home, findings, one, other):
+    home.write("SOUL.md", f"- {one}\n- {other}\n")
+    assert "possible-conflict" in findings()
+
+
+def test_a_project_folder_can_be_audited(home, run, findings, tmp_path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "AGENTS.md").write_text("- Always commit with signed tags.\n")
+    home.write("SOUL.md", "- Never commit with signed tags.\n")
+    assert findings() == {}
+    (found,) = findings("--cwd", tmp_path / "app")["possible-conflict"]
+    assert found["where"] == f"SOUL.md:1, {tmp_path / 'app' / 'AGENTS.md'}:1"
+    assert "no such folder" in run("audit", "--cwd", tmp_path / "gone")[2]
+    assert run("audit", "--new", "--cwd", tmp_path / "app")[0] == 1
+
+
+def test_the_longest_entries_are_named(home, findings):
+    home.write("memories/USER.md", "\n§\n".join(["a" * 100, "b" * 700, "c" * 90, "d" * 400]))
+    assert findings()["memory-nearly-full"][0]["message"].endswith("longest entries: lines 3, 7")
+
+
+def test_dismissed_findings_stay_away_until_something_changes(home, run):
+    for name in ("old-a", "old-b"):
+        home.skill(name, description="d" * 61)
+    before = run("audit", "--new")[1]
+    code, out, _ = run(
+        "dismiss", "skill-description-cut", "--where", "old-a", "--reason", "not mine"
+    )
+    assert code == 0 and "old-a" in out and "old-b" not in out and "old-a" in before
+    out = run("audit")[1]
+    assert "old-b" in out and "old-a" not in out and "1 dismissed" in out
+    items = json.loads(run("audit", "--json")[1])["findings"]
+    assert {i["where"]: i["dismissed"] for i in items} == {
+        "skills/old-a": "not mine",
+        "skills/old-b": None,
+    }
+    assert "not mine" in run("dismiss")[1]
+    home.skill("old-c", description="d" * 61)
+    assert "old-c" in run("audit")[1] and "old-c" in run("audit", "--new")[1]
+    run("dismiss", "skill-description-cut", "--undo")
+    assert "old-a" in run("audit")[1] and run("audit", "--new")[1] == ""
+    assert "Nothing is dismissed" in run("dismiss")[1]
+
+
+def test_what_cannot_be_dismissed(home, run):
+    home.write("SOUL.md", f"Use {TOKEN}.\n")
+    assert "rated high" in run("dismiss", "instructions-secret", "--reason", "x")[2]
+    assert "no open finding" in run("dismiss", "skill-long", "--reason", "x")[2]
+    assert "--reason" in run("dismiss", "skill-long")[2]
+    assert not (home.root / "hygieia").exists()
+
+
+def test_a_dismissal_does_not_hide_another_problem_in_the_same_place(home, run):
+    jobs(home, {"last_status": "error", "enabled": False})
+    run("dismiss", "job-failed", "--reason", "paused on purpose")
+    assert "job-failed" not in run("audit")[1]
+    jobs(home, {"last_status": "error", "enabled": True})
+    assert "job-failed" in run("audit")[1]
+
+
+def test_a_damaged_list_of_dismissals_hides_nothing(home, run):
+    home.skill("wordy", description="d" * 61)
+    home.write("hygieia/dismissed.json", "[1")
+    assert "wordy" in run("audit")[1]
+    assert "unreadable" in run("dismiss", "skill-description-cut", "--reason", "x")[2]

@@ -35,6 +35,7 @@ MEMORY_LIMITS = {
     USER: ("memory.user_char_limit", 1375),
 }
 CONTEXT_FLOOR = 20_000  # smallest dynamic cap Hermes applies to a context file
+SKILL_TEXT = {".md", ".txt", ".py", ".sh", ".js", ".ts", ".json", ".yaml", ".yml", ".toml"}
 SKILL_MAX_LINES = 500  # Agent Skills specification
 
 SECRET_KEY = re.compile(
@@ -51,8 +52,10 @@ SECRET_TEXT = re.compile(
     r"|fpk|glsa)_[A-Za-z0-9]{20,}"
     r"|github_pat_\w{30,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|\d{8,10}:[\w-]{35}"
     r"|SG\.[\w-]{20,}\.[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,})"
-    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer [\w.~+/-]{16,}|://[^\s/:@]+:[^\s/:@$]{6,}@"
+    r"|://[^\s/:@<{]+:[^\s/:@$<{]{6,}@"
 )
+SECRET_PHRASE = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer [\w.~+/-]{16,}")
+LONG_TOKEN = re.compile(r"\S{16,}")  # looking only at these is much faster
 # Placeholders, and paths to a key file.
 NO_SECRET = re.compile(
     r"(?:no-key-required|not-needed|lm-studio|dummy[\w-]*)$|~/|/[\w.-]+/", re.IGNORECASE
@@ -67,10 +70,11 @@ DRIVES = re.compile(r"(?:/run/media/[^/]+|/media/[^/]+|/mnt)/[^/]+")
 JOB_HEALTHY = {"", "ok", "delivery_queued"}
 SKILL_LINK = re.compile(r"(?<![\w/.-])(?:references|scripts|templates|assets)/[\w./-]+\.\w+")
 NEGATIVE = re.compile(
-    r"\b(?:never|don['\u2019]?t|do not|avoid|must not|no longer|stop)\b", re.IGNORECASE
+    r"\b(?:never|don['\u2019]?t|do not|avoid|must not|no longer|stop|without|cannot)\b",
+    re.IGNORECASE,
 )
 POLARITY = {"never", "always", "dont", "don", "do", "not", "avoid", "must", "should", "prefer"}
-POLARITY |= {"t", "no", "longer", "stop", "please"}
+POLARITY |= {"t", "no", "longer", "stop", "please", "without", "cannot"}
 
 
 @dataclass(frozen=True)
@@ -81,12 +85,24 @@ class Finding:
     where: str
     message: str
     fix: str
-    key: str = ""  # identity across runs, when `where` holds line numbers
+    key: str = ""  # identity across runs, when `where` or `message` holds changing numbers
 
     @property
     def id(self) -> str:
-        identity = "\0".join((self.profile, self.check, self.key or self.where))
+        identity = "\0".join(
+            (self.profile, self.check, self.key or f"{self.where}\0{self.message}")
+        )
         return hashlib.sha256(identity.encode()).hexdigest()[:12]
+
+
+def has_secret(text: str) -> bool:
+    """Whether a credential is in the text. "ghp_xxxxxxxx" in an example is none."""
+    if ("Bearer " in text or "-----BEGIN " in text) and SECRET_PHRASE.search(text):
+        return True
+    found = (
+        match[0] for token in LONG_TOKEN.findall(text) for match in SECRET_TEXT.finditer(token)
+    )
+    return any(not re.search(r"(.)\1{5}", secret) for secret in found)
 
 
 def words(text: str) -> set[str]:
@@ -95,6 +111,12 @@ def words(text: str) -> set[str]:
 
 def overlap(a: set[str], b: set[str]) -> float:
     return len(a & b) / len(a | b) if a and b else 0.0
+
+
+def opposed(a: set[str], b: set[str]) -> bool:
+    """Whether two rules are about the same thing, even if one of them says more about it."""
+    small = min(len(a), len(b))
+    return small >= 2 and (overlap(a, b) >= 0.6 or (small >= 4 and len(a & b) / small >= 0.8))
 
 
 def check_access(p: Profile) -> Iterator[Finding]:
@@ -130,7 +152,7 @@ def check_config(p: Profile) -> Iterator[Finding]:
     for key, value in leaves(p.user_config):
         text = " ".join(strings(value))
         named = SECRET_KEY.search(key) and len(text) >= 8 and "${" not in text
-        if (named and not NO_SECRET.match(text)) or SECRET_TEXT.search(text):
+        if (named and not NO_SECRET.match(text)) or has_secret(text):
             yield Finding(
                 "high", "config-secret", p.name, f"{where}: {key}", "plaintext credential",
                 "Move the value to .env, refer to it as ${NAME}, and replace the credential: old "
@@ -169,7 +191,7 @@ def check_instructions(p: Profile) -> Iterator[Finding]:
             yield Finding(
                 "info", "memory-switched-off", p.name, label,
                 f"{size:,} characters that the model never sees, because {key} is off",
-                "Ignore this if intended.",
+                "Ignore this if intended.", key=label,
             )  # fmt: skip
     cap = p.limit("context_file_max_chars", 0)
     for source in p.sources:
@@ -181,7 +203,7 @@ def check_instructions(p: Profile) -> Iterator[Finding]:
             yield Finding(
                 "medium" if cap else "low", "instructions-long", p.name, source.label,
                 f"{len(source.text):,} characters; anything over {cap or CONTEXT_FLOOR:,} {effect}",
-                "Move task-specific guidance into a skill.",
+                "Move task-specific guidance into a skill.", key=source.label,
             )  # fmt: skip
     loaded, ignored = p.context
     for path in ignored:
@@ -196,7 +218,7 @@ def check_instructions(p: Profile) -> Iterator[Finding]:
 
 def check_text(p: Profile, source: Source) -> Iterator[Finding]:
     for number, line in enumerate(source.text.splitlines(), 1):
-        if SECRET_TEXT.search(line):
+        if has_secret(line):
             yield Finding(
                 "high", "instructions-secret", p.name, f"{source.label}:{number}",
                 "looks like a credential, and is sent to the model",
@@ -268,10 +290,13 @@ def check_memory_size(p: Profile, source: Source) -> Iterator[Finding]:
     used = len(source.text.strip())
     if used >= 0.8 * limit:
         over = used > limit
+        longest = sorted(sorted(source.units(), key=lambda unit: -len(unit[1]))[:2])
+        lines = ", ".join(str(line) for line, _ in longest)
         yield Finding(
             "high" if over else "low", "memory-over-limit" if over else "memory-nearly-full",
-            p.name, source.label, f"{used:,} of {limit:,} characters",
-            "Consolidate entries; new ones are rejected at the limit.",
+            p.name, source.label, 
+            f"{used:,} of {limit:,} characters; longest entries: lines {lines}",
+            "Consolidate entries; new ones are rejected at the limit.", key=source.label,
         )  # fmt: skip
 
 
@@ -287,7 +312,7 @@ def check_statements(p: Profile) -> Iterator[Finding]:
         (where_a, text_a, words_a, not_a), (where_b, text_b, words_b, not_b) = units[a], units[b]
         if not_a != not_b:
             core_a, core_b = words_a - POLARITY, words_b - POLARITY
-            if min(len(core_a), len(core_b)) >= 2 and overlap(core_a, core_b) >= 0.6:
+            if opposed(core_a, core_b):
                 yield Finding(
                     "medium", "possible-conflict", p.name, f"{where_a}, {where_b}",
                     "similar statements with opposite direction",
@@ -350,6 +375,12 @@ def check_skills(p: Profile) -> Iterator[Finding]:
                 "Fix the frontmatter; the skill index depends on it.",
             )  # fmt: skip
         folder = skill.path.parent
+        for file, number in secret_lines(folder):
+            yield Finding(
+                "high", "skill-secret", p.name, f"{label(skill)}/{file}:{number}",
+                "looks like a credential; the model sees it when it uses this skill",
+                "Move it to .env, then rotate it.", key=f"{label(skill)}/{file}",
+            )  # fmt: skip
         links = {link for link in SKILL_LINK.findall(skill.body) if not (folder / link).exists()}
         # Only a skill that ships support files can have a broken link to one.
         if links and any((folder / link.split("/")[0]).is_dir() for link in links):
@@ -381,6 +412,16 @@ def check_skills(p: Profile) -> Iterator[Finding]:
                 "medium", "skill-duplicate", p.name, f"{label(a)}, {label(b)}",
                 "bodies are nearly the same", "Merge them.",
             )  # fmt: skip
+
+
+def secret_lines(folder: Path) -> Iterator[tuple[str, int]]:
+    """(file, line) of credentials in a skill's text files."""
+    for path in sorted(folder.rglob("*")):
+        if path.suffix in SKILL_TEXT and path.is_file() and path.stat().st_size < 500_000:
+            text = read_text(path)
+            for number, line in enumerate(text.splitlines() if has_secret(text) else (), 1):
+                if has_secret(line):
+                    yield path.relative_to(folder).as_posix(), number
 
 
 def check_across(profiles: list[Profile]) -> Iterator[Finding]:

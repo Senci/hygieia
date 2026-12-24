@@ -43,7 +43,7 @@ the skill, check that it loads, and only then remove the original with `apply`.
 
 Lead with the overall state in one or two sentences. Number the fixes you recommend, so the user can approve
 them by number, and list what only the user can decide separately, each with a recommendation. Then say briefly
-what you dismissed and why, and what is not done. If a question to the user goes unanswered, change and
+which findings you would `dismiss` and why, and what is not done. If a question to the user goes unanswered, change and
 schedule nothing, and repeat it at the end of the report.
 
 ## Plan format

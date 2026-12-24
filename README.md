@@ -14,7 +14,7 @@ Works with any model provider. Extra checks run for profiles that use Claude.
 |---|---|
 | Configuration | Invalid YAML, plaintext credentials, values overridden by managed scope, unset variables, missing working directory, readable secret files |
 | Instructions and memory | Repeated statements, possible contradictions, paths that no longer exist, credentials in prompts, files that are cut off or never loaded, memory near its limit |
-| Skills | Same name twice, near-identical bodies, cut-off descriptions, invalid frontmatter, broken links, missing shared folders, copies that drifted between profiles |
+| Skills | Same name twice, near-identical bodies, cut-off descriptions, invalid frontmatter, broken links, credentials in skill files, missing shared folders, copies that drifted between profiles |
 | Scheduled jobs | Last run failed or was not delivered, also for paused jobs; credentials and missing paths in job prompts |
 | Claude (optional) | Missing or outdated CLI for the chosen model, conflicting environment, login pool strategy, which route bills what, requests for reasoning that models can refuse |
 
@@ -71,6 +71,8 @@ delete them.
 ```bash
 cd ~/hygieia/skills/hygieia/scripts           # needs ruamel.yaml, or use Hermes' Python
 python3 hygieia.py audit                      # all profiles; add --json or --profile NAME
+python3 hygieia.py audit --cwd ~/my-project   # include that project's AGENTS.md or CLAUDE.md
+python3 hygieia.py dismiss skill-long --reason "fine as it is"   # stop reporting it; --undo reverts
 python3 hygieia.py apply plan.json            # preview; add --yes to apply
 python3 hygieia.py rollback                   # list changes; add an ID and --yes to undo
 python3 hygieia.py schedule                   # preview; add --yes to create the jobs
@@ -109,7 +111,8 @@ changing a setting. It creates, edits or removes the jobs to match.
 - Reports name files, lines, settings, skills, jobs and models. They don't contain memory text, instructions or secret values. Of `.env`
   the script keeps only variable names, and it never opens `auth.json`. Previews of `apply` do show the
   text that would change.
-- `apply`, `rollback` and `schedule` preview by default.
+- `apply`, `rollback` and `schedule` preview by default. `dismiss` only stores which findings you accept and
+  why. Findings rated high, such as credentials, can't be dismissed.
 - A plan changes one profile. If a step fails, the earlier ones are undone. Applying a plan twice has no
   further effect.
 - Every change stores a private backup first. Rollback restores files byte for byte, including
@@ -144,7 +147,7 @@ one to `PROVIDER_CHECKS` in `hyg/providers.py`.
 ## Limitations
 
 - Duplicates and conflicts are matched by shared words. Paraphrases are missed, and some matches are wrong.
-- Project context is checked only for a profile's fixed `terminal.cwd`.
+- Project instructions are checked for a profile's fixed `terminal.cwd`, or the folder given with `--cwd`.
 - Job prompts are checked only for credentials and missing paths. The agent reads the rest.
 - Not checked by the script: external memory providers, plugin skills, project skills, chat-channel prompts
   and remote config backends.

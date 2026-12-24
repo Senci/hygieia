@@ -46,8 +46,12 @@ def wrapper(profile: Profile) -> str:
     argv = [str(SCRIPT), "audit", "--new", "--home", str(profile.path)]
     return (
         "# Written by Hygieia. Remove with: hygieia.py schedule, after emptying the setting.\n"
-        "import runpy\nimport sys\n\n"
+        "import os\nimport runpy\nimport sys\n\n"
         f"sys.argv = {argv!r}\n"
+        "if not os.path.isfile(sys.argv[0]):\n"
+        '    print("The Hygieia skill was removed or moved, so its weekly check did not run.")\n'
+        '    print("If you no longer want it: hermes cron list, then hermes cron remove ID")\n'
+        "    sys.exit()\n"
         'runpy.run_path(sys.argv[0], run_name="__main__")\n'
     )
 

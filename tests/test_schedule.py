@@ -40,7 +40,7 @@ def test_jobs_follow_the_settings(home, run, hermes):
 
 def test_weekly_job_uses_no_model_and_monthly_uses_the_skill(home, run, hermes):
     run("schedule", "--yes")
-    weekly, monthly = hermes.calls
+    _, weekly, monthly = hermes.calls  # the first call confirms the profile
     assert "--no-agent" in weekly and "--skill" not in weekly
     assert monthly[monthly.index("--skill") + 1] == "hygieia"
 
@@ -60,3 +60,23 @@ def test_weekly_script_runs_on_its_own(home, run, hermes, tmp_path):
             check=True,
         )
         assert expected in result.stdout and bool(result.stdout) == bool(expected)
+
+
+def test_existing_jobs_are_recognized_in_every_shape_hermes_accepts(home, run, hermes):
+    run("schedule", "--yes")
+    path = home.root / "cron" / "jobs.json"
+    listed = json.loads(path.read_text())["jobs"]
+    for shape in (listed, {"jobs": ["junk", *listed]}, {"jobs": {j["id"]: j for j in listed}}):
+        path.write_text(json.dumps(shape))
+        assert "already match" in run("schedule")[1]
+    path.write_text("[")
+    assert "unreadable" in run("schedule", "--yes")[2]
+
+
+def test_an_outdated_monthly_prompt_is_updated(home, run, hermes):
+    run("schedule", "--yes")
+    path = home.root / "cron" / "jobs.json"
+    path.write_text(path.read_text().replace("Only report", "Do anything"))
+    assert "cron edit" in run("schedule", "--yes")[1]
+    assert "Do anything" not in path.read_text()
+    assert "already match" in run("schedule")[1]

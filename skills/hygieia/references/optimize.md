@@ -14,7 +14,8 @@ a rule if the user would notice it missing.
 | How to do a kind of task | A skill | When the task comes up |
 | Something that must always hold | Config, hook or permission | Enforced, not suggested |
 
-Most bloat is a procedure sitting in memory or `SOUL.md`. Move it to a skill.
+Most bloat is a procedure sitting in memory or `SOUL.md`. Move it to a skill in the same profile: create
+the skill, check that it loads, and only then remove the original with `apply`.
 
 ## Judging a finding
 
@@ -38,17 +39,23 @@ One plan changes one profile. Save it outside the Hermes home, for example in th
   "changes": [
     {"file": "memories/USER.md", "old": "Sam often dictates messages.", "new": "", "reason": "duplicate"},
     {"file": "SOUL.md", "old": "exact current text", "new": "replacement", "reason": "why"},
-    {"config": "compression.threshold", "value": 0.6, "reason": "why"},
-    {"config": "agent.some_key", "unset": true, "reason": "back to the default"}
+    {"config": "compression.threshold", "old": 0.5, "new": 0.6, "reason": "why"},
+    {"config": "agent.max_turns", "old": 40, "new": null, "reason": "back to the default"}
   ]
 }
 ```
 
-- `old` must match exactly once. For identical entries, include neighboring text.
+- Every change needs `old`, `new` and `reason`. The reason appears in the change list, so keep private
+  details out of it.
+- In a file, `old` must match exactly once. For identical entries, include neighboring text.
 - To remove a memory entry, replace its full text with `""`. Separators are cleaned up.
-- Config goes through `hermes config set`. It stores an unknown key with only a warning, so check
-  the key in the documentation first. It also turns the text `none` into null, so `apply` refuses it.
-- A skills list such as `skills.disabled` is replaced as a whole. Start from the current list.
+- For a setting, `old` is the value in the profile's `config.yaml`, or `null` if it isn't there. `new`
+  set to `null` removes it, so the default applies.
+- A list such as `skills.disabled` is replaced as a whole. Start from the current one.
+- Settings outside the tuning list in `scripts/hyg/changes.py` are refused. Give the user the
+  `hermes config set` command instead.
+- A plan is applied completely or not at all. That includes the case where Hermes stores a value
+  differently or changes another setting along with it.
 
 ## Measuring
 

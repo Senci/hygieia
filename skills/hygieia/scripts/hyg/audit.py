@@ -14,8 +14,9 @@ from collections import defaultdict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from itertools import combinations
+from pathlib import Path
 
-from .home import MEMORY, SOUL, USER, Profile, Source, leaves, lookup, read_text
+from .home import MEMORY, SOUL, USER, Profile, Source, leaves, lookup, read_text, strings
 
 SEVERITIES = ("high", "medium", "low", "info")
 MEMORY_LIMITS = {
@@ -25,13 +26,18 @@ MEMORY_LIMITS = {
 CONTEXT_FLOOR = 20_000  # smallest dynamic cap Hermes applies to a context file
 SKILL_MAX_LINES = 500  # Agent Skills specification
 
-SECRET_KEY = re.compile(r"(?:^|[._-])(?:api_?key|token|secret|password|passwd)$", re.IGNORECASE)
+SECRET_KEY = re.compile(
+    r"(?:^|[._-])(?:api_?key|access_?key|token|secret|password|passwd)$", re.IGNORECASE
+)
 SECRET_TEXT = re.compile(
-    r"\b(?:sk-[\w-]{20,}|gh[pousr]_\w{30,}|github_pat_\w{30,}|xox[abprs]-[\w-]{20,}|AKIA[0-9A-Z]{16})"
+    r"\b(?:sk-[\w-]{20,}|gh[pousr]_\w{30,}|github_pat_\w{30,}|glpat-[\w-]{20,}|AKIA[0-9A-Z]{16}"
+    r"|xox[abprs]-[\w-]{20,}|AIza[\w-]{35}|\d{8,10}:[\w-]{35})\b"
+    r"|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer [\w.~+/-]{16,}|://[^\s/:@]+:[^\s/:@$]{6,}@"
 )
 ENV_REF = re.compile(r"\$\{(\w+)\}")
 LOCAL_PATH = re.compile(
-    r"(?<![\w/.:~$}>-])(?:~|/(?:home|Users|etc|opt|srv|mnt|media|run|var|usr))/[^\s\"'`()\[\],;|]+"
+    r"(?<![\w/.:~$}>-])(?:~/|/(?:home|Users)/[^\s/]+/|/(?:etc|opt|srv|mnt|media|run|var|usr)/)"
+    r"[^\s\"'`()\[\],;|]+"
 )
 SKILL_LINK = re.compile(r"(?<![\w/.-])(?:references|scripts|templates|assets)/[\w./-]+\.\w+")
 NEGATIVE = re.compile(
@@ -90,21 +96,21 @@ def check_config(p: Profile) -> Iterator[Finding]:
             "These values have no effect. Remove them or ask your administrator.",
         )  # fmt: skip
     for key, value in leaves(p.user_config):
-        if not isinstance(value, str):
-            continue
-        if SECRET_KEY.search(key) and len(value) >= 8 and "${" not in value:
+        text = " ".join(strings(value))
+        named = SECRET_KEY.search(key) and len(text) >= 8 and "${" not in text
+        if named or SECRET_TEXT.search(text):
             yield Finding(
                 "high", "config-secret", p.name, f"{where}: {key}", "plaintext credential",
-                f"Run `hermes -p {p.name} config set {key} VALUE`; it stores the value in .env.",
+                "Move the value to .env and refer to it as ${NAME}.",
             )  # fmt: skip
-        for name in ENV_REF.findall(value):
+        for name in ENV_REF.findall(text):
             if p.variable(name) is None:
                 yield Finding(
                     "low", "config-unset-variable", p.name, f"{where}: {key}",
                     f"${{{name}}} is not set in .env or this environment",
                     "Set it, or ignore this if a secret manager supplies it.",
                 )  # fmt: skip
-    if p.working_dir and not p.working_dir.is_dir():
+    if p.working_dir and not os.path.isdir(p.working_dir):
         yield Finding(
             "medium", "cwd-missing", p.name, f"{where}: terminal.cwd", "directory does not exist",
             "Point it at the current project path or unset it.",
@@ -134,13 +140,13 @@ def check_instructions(p: Profile) -> Iterator[Finding]:
                     "looks like a credential; it is sent to the model in every session",
                     "Move it to .env, then rotate it.", key=source.label,
                 )  # fmt: skip
-        missing = [(n, m) for n, text in source.units() for m in dead_paths(text)]
-        for number, path in missing:
-            yield Finding(
-                "low", "path-missing", p.name, f"{source.label}:{number}",
-                f"refers to {path}, which is not on this machine",
-                "Update or remove the statement.", key=f"{source.label} {path}",
-            )  # fmt: skip
+        for number, text in source.units():
+            if missing := dead_paths(text):
+                yield Finding(
+                    "low", "path-missing", p.name, f"{source.label}:{number}",
+                    "refers to a path that is not on this machine",
+                    "Update or remove the statement.", key=" ".join([source.label, *missing]),
+                )  # fmt: skip
         if source.label in MEMORY_LIMITS:
             yield from check_memory_size(p, source)
         elif len(source.text) > (cap or CONTEXT_FLOOR):
@@ -163,8 +169,10 @@ def check_instructions(p: Profile) -> Iterator[Finding]:
 
 def dead_paths(text: str) -> list[str]:
     def missing(value: str) -> bool:
+        path = Path(os.path.expanduser(value))
         try:
-            return not os.path.lexists(os.path.expanduser(value))
+            # The match ends at a space, so "Application" may be "Application Support".
+            return not os.path.lexists(path) and not any(path.parent.glob(f"{path.name} *"))
         except (OSError, ValueError):
             return False
 
@@ -231,7 +239,8 @@ def check_skills(p: Profile) -> Iterator[Finding]:
     for name, copies in by_name.items():
         first, *rest = copies
         for other in rest:
-            same_tier = other.tier == first.tier
+            # Identical copies in one folder are fine for Hermes: the shallowest is used.
+            same_tier = other.tier == first.tier and other.body != first.body
             yield Finding(
                 "medium" if same_tier else "low",
                 "skill-ambiguous" if same_tier else "skill-shadowed",
@@ -310,8 +319,15 @@ CHECKS = (check_config, check_permissions, check_instructions, check_statements,
 
 
 def audit(profiles: list[Profile], provider_checks=()) -> list[Finding]:
-    found = [f for p in profiles for check in (*CHECKS, *provider_checks) for f in check(p)]
-    found += check_across(profiles)
+    jobs = [(check, p, p.name) for p in profiles for check in (*CHECKS, *provider_checks)]
+    found = []
+    for check, subject, name in [*jobs, (check_across, profiles, "all")]:
+        try:
+            found += check(subject)
+        except Exception as exc:  # one odd file must not hide every other finding
+            problem = f"could not finish ({type(exc).__name__})"
+            fix = "Look for an unusual or unreadable file in this profile."
+            found.append(Finding("medium", "check-failed", name, check.__name__, problem, fix))
     unique = {finding.id: finding for finding in found}
     return sorted(unique.values(), key=lambda f: (SEVERITIES.index(f.severity), f.profile, f.check))
 

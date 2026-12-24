@@ -26,6 +26,7 @@ CONTEXT_FILES = ("AGENTS.override.md", "AGENTS.md", "CLAUDE.md", ".cursorrules")
 SKIPPED_DIRS = {"node_modules", "site-packages", "venv", "__pycache__"}
 SKILL_SUPPORT_DIRS = {"references", "templates", "assets", "scripts"}
 FALSY = {"", "0", "false", "no", "off"}
+THIS_PLATFORM = {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
 
 
 def default_home() -> Path:
@@ -103,12 +104,16 @@ def load_yaml(path: Path) -> tuple[dict, str | None]:
     except YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         return {}, f"invalid YAML{f' at line {mark.line + 1}' if mark else ''}"
-    except (OSError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:  # ValueError: bad UTF-8, impossible date
         return {}, f"unreadable ({type(exc).__name__})"
     if data is None:
         return {}, None
     if not isinstance(data, dict):
         return {}, "top level is not a mapping"
+    try:
+        json.dumps(data, default=str, skipkeys=True)
+    except (ValueError, RecursionError):
+        return {}, "contains a reference to itself"
     if isinstance(data.get("model"), str):  # shorthand for model.default
         data["model"] = {"default": data["model"]}
     return data, None
@@ -122,6 +127,12 @@ def env_flags(path: Path) -> dict[str, bool]:
         if match:
             names[match[1]] = match[2].strip("'\"").lower() not in FALSY
     return names
+
+
+def strings(value: Any) -> list[str]:
+    """A list setting, tolerating a single string and ignoring anything else."""
+    values = value if isinstance(value, list) else [value]
+    return [item for item in values if isinstance(item, str) and item]
 
 
 def managed_dir() -> Path | None:
@@ -244,7 +255,7 @@ class Profile:
     def context(self) -> tuple[list[Path], list[Path]]:
         """(loaded, ignored) project context files for terminal.cwd. The first type wins."""
         cwd = self.working_dir
-        if not cwd or not cwd.is_dir():
+        if not cwd or not os.path.isdir(cwd):
             return [], []
         chain = [cwd, *cwd.parents]
         root = next((i for i, folder in enumerate(chain) if (folder / ".git").exists()), 0)
@@ -257,7 +268,9 @@ class Profile:
             for f in reversed(chain)
         ]
         groups.append([path for path in agents if path])
-        groups += [[cwd / n] for n in CONTEXT_FILES[2:] if (cwd / n).is_file()]
+        groups.append([cwd / n for n in CONTEXT_FILES[2:3] if (cwd / n).is_file()])
+        cursor = [cwd / n for n in CONTEXT_FILES[3:] if (cwd / n).is_file()]
+        groups.append(cursor + sorted((cwd / ".cursor" / "rules").glob("*.mdc")))
         groups = [group for group in groups if group]
         return (groups[0], [path for group in groups[1:] for path in group]) if groups else ([], [])
 
@@ -277,16 +290,16 @@ class Profile:
         def resolve(value: str) -> Path:
             return self.path / os.path.expandvars(os.path.expanduser(value))
 
-        extra = self.get("skills.external_dirs", [])
-        extra = [extra] if isinstance(extra, str) else extra if isinstance(extra, list) else []
-        configured = [self.get("skills.create_dir", ""), *extra]
-        directories = [self.path / "skills"]
-        directories += [resolve(value) for value in configured if isinstance(value, str) and value]
-        return list(dict.fromkeys(directories))
+        configured = [self.get("skills.create_dir"), *strings(self.get("skills.external_dirs"))]
+        directories = [self.path / "skills", *map(resolve, strings(configured))]
+        unique: dict[str, Path] = {}
+        for path in directories:
+            unique.setdefault(os.path.realpath(path), path)
+        return list(unique.values())
 
     @cached_property
     def skills(self) -> list[Skill]:
-        """Every installed skill that is not disabled, highest precedence first."""
+        """Every skill the model can see here, highest precedence first."""
         local = self.path / "skills"
         manifest = read_text(local / ".bundled_manifest").splitlines()
         bundled = {line.partition(":")[0].strip() for line in manifest}
@@ -294,14 +307,13 @@ class Profile:
             hub = set(json.loads(read_text(local / ".hub" / "lock.json") or "{}")["installed"])
         except (ValueError, KeyError, TypeError):
             hub = set()
-        disabled = self.get("skills.disabled", [])
-        disabled = set(disabled) if isinstance(disabled, list) else {disabled}
+        disabled = set(strings(self.get("skills.disabled")))
         found = []
         for tier, directory in enumerate(self.skill_dirs):
             for path in skill_files(directory):
-                name, description, body, error = parse_skill(path)
+                name, description, body, platforms, error = parse_skill(path)
                 known = {name, path.parent.name}
-                if known & disabled:
+                if known & disabled or (platforms and THIS_PLATFORM not in platforms):
                     continue
                 owner = "external" if tier else "user"
                 if not tier and known & bundled:
@@ -327,37 +339,42 @@ def skill_files(directory: Path) -> list[Path]:
     return sorted(found)
 
 
-def parse_skill(path: Path) -> tuple[str, str, str, str | None]:
-    """Return (name, description, body, error)."""
+def parse_skill(path: Path) -> tuple[str, str, str, list[str], str | None]:
+    """Return (name, description, body, platforms, error)."""
     text = read_text(path)
     match = re.match(r"---\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|$)(.*)", text, re.DOTALL)
     if not match:
-        return path.parent.name, "", text, "no YAML frontmatter"
+        return path.parent.name, "", text, [], "no YAML frontmatter"
     try:
         meta = parse_yaml(match[1])
-    except YAMLError:
-        return path.parent.name, "", match[2], "frontmatter is not valid YAML"
+    except (YAMLError, ValueError, RecursionError):
+        return path.parent.name, "", match[2], [], "frontmatter is not valid YAML"
     meta = meta if isinstance(meta, dict) else {}
     fields = {k: v for k, v in meta.items() if isinstance(v, str) and v.strip()}
     absent = [key for key in ("name", "description") if key not in fields]
     error = f"frontmatter has no {' or '.join(absent)}" if absent else None
     description = " ".join(fields.get("description", "").split())
-    return fields.get("name", path.parent.name), description, match[2], error
+    platforms = [name.lower() for name in strings(meta.get("platforms"))]
+    return fields.get("name", path.parent.name), description, match[2], platforms, error
 
 
-def discover(home: Path) -> tuple[Path, str, list[Profile]]:
-    """Return (root, active profile name, profiles in scope).
+def discover(home: Path) -> tuple[Profile, list[Profile]]:
+    """Return (active profile, profiles in scope).
 
     The default profile sees every profile. A named profile sees only itself, so running
     Hygieia inside one profile never reads another profile's instructions or memory.
     """
-    home = home.expanduser().absolute()
+    home = home.expanduser().resolve()
     if home.parent.name == "profiles":
-        return home.parent.parent, home.name, [Profile(home.name, home)]
+        active = Profile(home.name, home)
+        return active, [active]
     profiles = [Profile("default", home)]
     folder = home / "profiles"
     for path in sorted(folder.iterdir()) if folder.is_dir() else []:
-        is_profile = any((path / marker).is_file() for marker in IDENTITY_FILES)
-        if is_profile and not path.name.startswith("."):
+        if path.name.startswith(".") or not path.is_dir():
+            continue
+        # An unreadable profile stays listed, so that the audit reports it instead of hiding it.
+        hidden = not os.access(path, os.R_OK | os.X_OK)
+        if hidden or any(os.path.isfile(path / marker) for marker in IDENTITY_FILES):
             profiles.append(Profile(path.name, path))
-    return home, "default", profiles
+    return profiles[0], profiles

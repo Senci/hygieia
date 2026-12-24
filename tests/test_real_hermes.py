@@ -36,25 +36,41 @@ def test_native_contract(tmp_path):
     call("hermes", "config", "path")  # first run prepares the home
     assert "hygieia" in call("hermes", "skills", "list")
 
-    plan = tmp_path / "plan.json"
-    changes = [
-        {"file": "SOUL.md", "old": "careful", "new": "calm"},
-        {"config": "compression.threshold", "value": 0.6},
-        {"config": "memory.write_approval", "value": True},
-        {"config": "skills.disabled", "value": ["one", "two"]},
-        {"config": "display.skin", "value": "default"},
-    ]
-    plan.write_text(json.dumps({"profile": "coder", "changes": changes}))
-    undo = hygieia("apply", str(plan), "--yes").split("Applied as ")[1].split(".")[0]
-    config = home.read_config("coder")
-    assert config["compression"]["threshold"] == 0.6
-    assert config["memory"]["write_approval"] is True
-    assert config["skills"]["disabled"] == ["one", "two"]
+    call("hermes", "-p", "coder", "config", "set", "agent.max_turns", "40")
+    config = home.path("coder") / "config.yaml"
+    original = config.read_bytes()
+
+    def apply(*settings):
+        changes = [{"config": k, "old": o, "new": n, "reason": "test"} for k, o, n in settings]
+        changes.append({"file": "SOUL.md", "old": "careful", "new": "calm", "reason": "test"})
+        plan = tmp_path / "plan.json"
+        plan.write_text(json.dumps({"profile": "coder", "changes": changes}), encoding="utf-8")
+        script = home.root / "skills" / "hygieia" / "scripts" / "hygieia.py"
+        command = [sys.executable, str(script), "apply", str(plan), "--yes"]
+        return subprocess.run(command, env=env, capture_output=True, text=True, timeout=600)
+
+    done = apply(
+        ("compression.threshold", None, 0.6),
+        ("memory.memory_enabled", None, False),
+        ("skills.disabled", None, ["one", "zwei \U0001f600"]),
+        ("agent.reasoning_effort", None, "low"),
+        ("agent.max_turns", 40, None),
+    )
+    assert done.returncode == 0, done.stderr
+    changed = home.read_config("coder")
+    assert changed["compression"]["threshold"] == 0.6
+    assert changed["memory"]["memory_enabled"] is False
+    assert changed["skills"]["disabled"] == ["one", "zwei \U0001f600"]
+    assert "max_turns" not in changed.get("agent", {})
     resolved = call("hermes", "-p", "coder", "config", "get", "compression.threshold", "--json")
     assert json.loads(resolved) == 0.6
-    hygieia("rollback", undo, "--yes")
-    assert "threshold" not in (home.read_config("coder").get("compression") or {})
+    hygieia("rollback", done.stdout.split("Applied as ")[1].split(".")[0], "--yes")
+    assert config.read_bytes() == original
     assert "careful" in (home.path("coder") / "SOUL.md").read_text()
+
+    refused = apply(("agent.reasoning_effort", None, "none"))  # Hermes stores this as null
+    assert refused.returncode == 1 and "stored something else" in refused.stderr
+    assert config.read_bytes() == original
     assert "calm" not in (home.root / "SOUL.md").read_text()
 
     hygieia("schedule", "--yes")

@@ -1,7 +1,8 @@
 # Upgrade check
 
-`hermes update` already backs up, updates and migrates. This check adds what it can't know: whether the
-user's own instructions and settings still fit.
+On a normal install, `hermes update` takes a snapshot, updates and migrates. Docker, Nix and Termux update
+differently (see https://hermes-agent.nousresearch.com/docs/getting-started/updating). This check adds what
+the update can't know: whether the user's own instructions and settings still fit.
 
 ## Before
 
@@ -16,13 +17,16 @@ The user runs the update. Don't start it yourself unless they ask.
 
 ## After
 
-Run these for each profile, with `hermes -p NAME`:
+If nothing was prepared before, start by reading the release notes for the new version, and skip the
+comparison at the end. Run these for each profile, with `hermes -p NAME`:
 
 1. `config check` shows missing or outdated settings. `config migrate` fixes them, if the user agrees.
 2. `doctor` checks the install, `cron doctor` the scheduled jobs.
 3. `skills list-modified` lists bundled skills the user edited. Updates skip those, so they can be
    out of date: compare with `skills diff NAME`.
-4. `plugins list` and one short test message confirm the provider still answers.
+4. `plugins list` shows plugins the update turned off because they no longer fit. If a memory plugin is
+   among them, Hermes falls back to built-in memory: check `memory status`.
+5. One short test message confirms that the provider still answers.
 
 Also run `hermes update --check-state-compat` once, and `audit` again. Compare with the output from
 before. Report what changed, what broke, and what to do, with the most urgent first.

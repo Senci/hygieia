@@ -73,16 +73,29 @@ def test_readable_secret_files(home, findings):
     assert [f["where"] for f in findings()["secrets-readable"]] == [".env"]
 
 
-def test_missing_paths_ignore_placeholders_and_urls(home, findings, tmp_path):
-    real = tmp_path / "real"
-    real.mkdir()
-    home.write(
-        "SOUL.md",
-        f"Look in {real}. Not in `/home/nobody/gone`, https://x.dev/home/a, "
-        "~/<name>/x, /home/$USER/x or /etc/*.conf.\n",
-    )
-    messages = [f["message"] for f in findings()["path-missing"]]
-    assert messages == ["refers to /home/nobody/gone, which is not on this machine"]
+def test_missing_paths_are_located_but_not_quoted(home, run, findings):
+    home.write("memories/USER.md", "Likes tea.\n§\nLetters are in ~/private/letters.")
+    assert findings()["path-missing"][0]["where"] == "memories/USER.md:3"
+    assert "letters" not in run("audit")[1] + run("audit", "--json")[1] + run("audit", "--new")[1]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{real}.",
+        "{real}/Application Support/x",
+        "https://x.dev/home/a/b",
+        "~/<name>/x",
+        "/home/$USER/x",
+        "/etc/*.conf",
+        "/home/nobody/app.{{py,pyc}}",
+        "the /home/feed route",
+    ],
+)
+def test_text_that_names_no_missing_path(home, findings, tmp_path, text):
+    (tmp_path / "Application Support" / "x").mkdir(parents=True)
+    home.write("SOUL.md", f"Look at {text.format(real=tmp_path)} first.\n")
+    assert findings() == {}
 
 
 def test_long_and_ignored_instructions(home, findings, tmp_path):
@@ -240,3 +253,62 @@ def test_new_cannot_be_limited_to_a_profile(run):
 def test_yaml_is_read_the_way_hermes_reads_it(home, findings):
     home.write("config.yaml", "agent:\n  a: 1\n  a: 2\n")  # Hermes rejects duplicate keys
     assert "line 3" in findings()["config-invalid"][0]["message"]
+
+
+def test_one_failing_check_does_not_hide_the_others(home, findings, monkeypatch):
+    def broken(profile):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr("hygieia.PROVIDER_CHECKS", (broken,))
+    home.write("memories/USER.md", "x" * 1400)
+    found = findings()
+    assert "memory-over-limit" in found
+    assert found["check-failed"][0]["message"] == "could not finish (RuntimeError)"
+
+
+@pytest.mark.parametrize(
+    "text", ["a: 2026-02-30", "a: &x\n  b: *x", "- list", "skills:\n  disabled: {a: 1}"]
+)
+def test_odd_yaml_is_survived_everywhere(home, run, text):
+    home.write("config.yaml", text)
+    home.write("skills/odd/SKILL.md", f"---\n{text}\n---\nbody")
+    code, out, _ = run("audit")
+    assert code == 0 and "check-failed" not in out
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"mcp_servers": {"x": {"args": ["--token", "ghp_" + "a1" * 18]}}},
+        {"mcp_servers": {"x": {"headers": {"Authorization": "Bearer " + "a1" * 12}}}},
+        {"aws": {"secret_access_key": "abcdefgh"}},
+        {"model": {"base_url": "https://me:hunter22@example.com"}},
+    ],
+)
+def test_credentials_in_unusual_places(home, findings, config):
+    home.config(config)
+    assert "config-secret" in findings()
+
+
+def test_identical_copies_in_one_folder_are_not_ambiguous(home, findings):
+    home.skill("same", folder="skills/x/same")
+    home.skill("same", folder="skills/y/same")
+    assert "skill-ambiguous" not in findings()
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_unreadable_profile_is_reported(home, findings):
+    home.write("SOUL.md", "x", "locked")
+    home.path("locked").chmod(0)
+    try:
+        assert findings()["check-failed"][0]["profile"] == "locked"
+    finally:
+        home.path("locked").chmod(0o700)
+
+
+def test_many_statements_stay_fast(home, run):
+    lines = [f"- w{i} x{i % 7} y{i % 11} z{i % 13} common rule text" for i in range(1500)]
+    home.write("SOUL.md", "\n".join(lines))
+    started = time.monotonic()
+    assert run("audit")[0] == 0
+    assert time.monotonic() - started < 15

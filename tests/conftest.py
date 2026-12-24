@@ -56,6 +56,7 @@ class FakeHermes:
     def __init__(self):
         self.calls = []
         self.fail_on = None
+        self.side_effect = None
 
     def __call__(self, profile, *args):
         self.calls.append(args)
@@ -63,8 +64,10 @@ class FakeHermes:
             raise changes.ChangeError("hermes failed")
         return getattr(self, args[0])(profile, *args[1:])
 
-    def config(self, profile, action, key, value=None):
+    def config(self, profile, action, key=None, value=None):
         path = profile.path / "config.yaml"
+        if action == "path":
+            return f"{path}\n"
         data = load_yaml(path)[0]
         *parents, leaf = key.split(".")
         node = data
@@ -74,7 +77,9 @@ class FakeHermes:
             del node[leaf]
         else:
             node[leaf] = None if value == "none" else parse_yaml(value)
-        path.write_text(json.dumps(data))
+        if self.side_effect:
+            self.side_effect(data)
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         return ""
 
     def cron(self, profile, action, target, *rest):
@@ -87,11 +92,14 @@ class FakeHermes:
         elif action == "edit":
             job = next(job for job in jobs if job["id"] == target)
             job["schedule"]["expr"], job["deliver"] = options["--schedule"], options["--deliver"]
+            job["prompt"] = options.get("--prompt", job["prompt"])
         else:
             name = options["--name"]
             schedule = {"kind": "cron", "expr": target}
+            prompt = rest[0] if rest[0][:2] != "--" else ""
             deliver = options["--deliver"]
-            jobs.append({"id": name[-3:], "name": name, "schedule": schedule, "deliver": deliver})
+            job = {"id": name[-3:], "name": name, "schedule": schedule, "deliver": deliver}
+            jobs.append({**job, "prompt": prompt})
         path.write_text(json.dumps({"jobs": jobs}))
         return ""
 

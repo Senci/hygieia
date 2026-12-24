@@ -4,7 +4,7 @@ from hyg.home import MEMORY, Profile, Source, discover, env_flags, merge
 
 
 def names(home_path):
-    return [profile.name for profile in discover(home_path)[2]]
+    return [profile.name for profile in discover(home_path)[1]]
 
 
 def test_default_profile_sees_every_real_profile(home):
@@ -89,3 +89,27 @@ def test_skills_have_owner_and_tier_and_skip_disabled(home, tmp_path):
         "hubbed": ("hub", 0),
         "other": ("external", 1),
     }
+
+
+def test_a_path_with_dots_still_means_that_profile(home):
+    for name in ("coder", "writer"):
+        home.write("SOUL.md", "x", name)
+    active, profiles = discover(home.path("writer") / ".." / "coder")
+    assert active.path == home.path("coder").resolve() and profiles == [active]
+
+
+def test_an_external_folder_that_is_the_same_folder_counts_once(home, tmp_path):
+    (home.root / "profiles").mkdir()
+    alias = str(home.root / "profiles" / ".." / "skills")
+    home.config({"skills": {"external_dirs": [str(tmp_path / "other"), alias]}})
+    home.skill("one")
+    home.skill("two", folder=str(tmp_path / "other" / "two"))
+    found = [(skill.name, skill.tier) for skill in Profile("default", home.root).skills]
+    assert found == [("one", 0), ("two", 1)]
+
+
+def test_skills_for_another_platform_are_not_counted(home):
+    home.write(
+        "skills/other/SKILL.md", "---\nname: other\ndescription: x\nplatforms: [plan9]\n---\nx"
+    )
+    assert Profile("default", home.root).skills == []

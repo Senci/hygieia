@@ -41,7 +41,6 @@ REASONING_IN_REPLY = re.compile(
     r"(?:\w+\s+)?(?:reasoning|chain[- ]of[- ]thought|thought process|thinking)\b",
     re.IGNORECASE,
 )
-SHOUTING = re.compile(r"\b(?:CRITICAL|IMPORTANT|MUST|NEVER|ALWAYS|MANDATORY)\b")
 
 
 def routes(p: Profile) -> Iterator[tuple[str, str, str]]:
@@ -108,12 +107,6 @@ def check_claude(p: Profile) -> Iterator[Finding]:
                     "asks for reasoning in the reply, which current Claude models can refuse",
                     "Remove it; thinking is returned separately.", key=f"{source.label} {text}",
                 )  # fmt: skip
-        if (count := len(SHOUTING.findall(source.text))) >= 5:
-            yield Finding(
-                "low", "claude-emphasis", p.name, source.label,
-                f"{count} all-caps commands; current Claude models can overreact to them",
-                "State the rule plainly and keep emphasis for true exceptions.",
-            )  # fmt: skip
 
 
 def check_claude_subscription(p: Profile, slots: list[tuple[str, str, str]]) -> Iterator[Finding]:

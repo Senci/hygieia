@@ -10,7 +10,7 @@ import json
 import shlex
 from pathlib import Path
 
-from .changes import run_hermes
+from .changes import ChangeError, confirm_native_target, run_hermes, write
 from .home import Profile, read_text
 
 SCRIPT = Path(__file__).resolve().parents[1] / "hygieia.py"
@@ -31,11 +31,19 @@ def settings(profile: Profile) -> dict[str, str]:
 
 
 def existing_jobs(profile: Profile) -> dict[str, dict]:
-    try:
-        jobs = json.loads(read_text(profile.path / "cron" / "jobs.json") or "{}")["jobs"]
-        return {job["name"]: job for job in jobs if str(job.get("name")).startswith("hygieia-")}
-    except (ValueError, KeyError, TypeError, AttributeError):
+    """Hygieia's jobs by name. Refuses to guess, because a miss would create duplicates."""
+    path = profile.path / "cron" / "jobs.json"
+    if not path.exists():
         return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        jobs = data.get("jobs", []) if isinstance(data, dict) else data
+        if isinstance(jobs, dict):  # Hermes also accepts a mapping by ID
+            jobs = [{"id": key, **job} for key, job in jobs.items() if isinstance(job, dict)]
+        named = {job["name"]: job for job in jobs if isinstance(job, dict) and job.get("name")}
+    except (OSError, ValueError, TypeError):
+        raise ChangeError("cron/jobs.json is unreadable; run `hermes cron doctor`") from None
+    return {name: job for name, job in named.items() if str(name).startswith("hygieia-")}
 
 
 def wrapper(profile: Profile) -> str:
@@ -52,26 +60,27 @@ def wrapper(profile: Profile) -> str:
 def plan(profile: Profile) -> list[list[str]]:
     """The `hermes` commands that bring the jobs in line with the settings."""
     wanted, jobs, commands = settings(profile), existing_jobs(profile), []
-    extras = {
-        "weekly": ["--no-agent", "--script", WRAPPER],
-        "monthly": ["--skill", "hygieia"],
-    }
-    for kind, options in extras.items():
-        name, expression = f"hygieia-{kind}", wanted[kind]
-        deliver = wanted["deliver"] or DEFAULTS["deliver"]
-        job = jobs.get(name)
+    deliver = wanted["deliver"] or DEFAULTS["deliver"]
+    for kind, prompt, options in (
+        ("weekly", "", ["--no-agent", "--script", WRAPPER]),
+        # Continuity shows each run its previous report, so it does not repeat itself.
+        ("monthly", MONTHLY_PROMPT, ["--skill", "hygieia", "--continuity"]),
+    ):
+        name, expression, job = f"hygieia-{kind}", wanted[kind], jobs.get(f"hygieia-{kind}")
         if job and not expression:
             commands.append(["cron", "remove", job["id"]])
         elif job:
             schedule = job.get("schedule")
             current = schedule.get("expr") if isinstance(schedule, dict) else schedule
-            if (current, job.get("deliver")) != (expression, deliver):
+            state = (current, job.get("deliver"), job.get("prompt") or "")
+            if state != (expression, deliver, prompt):
                 change = ["--schedule", expression, "--deliver", deliver]
+                change += ["--prompt", prompt] if prompt else []
                 commands.append(["cron", "edit", job["id"], *change])
         elif expression:
-            prompt = [MONTHLY_PROMPT] if kind == "monthly" else []
+            text = [prompt] if prompt else []
             flags = ["--name", name, "--deliver", deliver, *options]
-            commands.append(["cron", "create", expression, *prompt, *flags])
+            commands.append(["cron", "create", expression, *text, *flags])
     return commands
 
 
@@ -88,10 +97,11 @@ def schedule(profile: Profile, confirm: bool) -> str:
     elif script.exists() and not needs_script:
         shown.append(f"delete {script}")
     if not confirm:
-        return "\n".join(["Would run:", *shown])
+        return "\n".join(["Would run:", *shown, "Preview only. Add --yes."])
+    confirm_native_target(profile)
     if stale:
         script.parent.mkdir(exist_ok=True)
-        script.write_text(wrapper(profile), encoding="utf-8")
+        write(script, wrapper(profile))
     for command in commands:
         run_hermes(profile, *command)
     if not needs_script:

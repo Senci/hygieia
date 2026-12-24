@@ -1,10 +1,12 @@
 # Research review
 
-Answers one question: has anything changed since the last review that makes this setup worse than it
-could be? Finding nothing is a good result. In a scheduled run, only report.
+Answers one question: has anything changed that makes this setup worse than it could be? Finding nothing
+is a good result. In a scheduled run, only report. Such a run also sees its own previous report: don't
+repeat items from it unless something about them changed.
 
 1. **Get the setup.** Run `audit --json`. Note the Hermes version (`hermes --version`), and each
-   profile's provider and model.
+   profile's provider and model. Read each profile's `SOUL.md` and project context files, because the
+   audit output doesn't include their text.
 2. **Read primary sources**, only for what is in use:
    - Hermes: https://hermes-agent.nousresearch.com/docs/llms.txt, then the pages it links, and
      https://github.com/NousResearch/hermes-agent/releases
@@ -21,4 +23,4 @@ could be? Finding nothing is a good result. In a scheduled run, only report.
 5. **Report**, at most five items, best first. For each: the profile, what to change, the source link
    with its date, the expected effect, and how to check it. Say what you could not verify.
 
-If the user approves an item, continue with step 4 of the skill's procedure.
+If the user wants an item, continue with step 3 of the skill's procedure.

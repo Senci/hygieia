@@ -59,7 +59,5 @@ def test_anthropic_login_billing_note(home, findings):
 
 def test_prompting_guidance(home, findings):
     home.config({"model": {"provider": "openrouter", "default": "anthropic/claude-opus-5.6"}})
-    home.write("SOUL.md", "Always show your full reasoning in the reply.\n" + "NEVER lie. " * 5)
-    found = findings()
-    assert found["claude-reasoning-request"][0]["where"] == "SOUL.md:1"
-    assert "claude-emphasis" in found
+    home.write("SOUL.md", "Always show your full reasoning in the reply.\n")
+    assert findings()["claude-reasoning-request"][0]["where"] == "SOUL.md:1"

@@ -1,7 +1,7 @@
 # Hygieia
 
 A maintenance skill for [Hermes Agent](https://github.com/NousResearch/hermes-agent). It audits every
-profile's configuration, instructions, memory and skills, proposes a smaller and more consistent setup,
+profile's (agent's) configuration, instructions, memory and skills, proposes a smaller and more consistent setup,
 and applies what you approve, with a backup and an undo.
 
 Works with any model provider. Extra checks run for profiles that use Claude.
@@ -13,7 +13,7 @@ Works with any model provider. Extra checks run for profiles that use Claude.
 | Configuration | Invalid YAML, plaintext credentials, values overridden by managed scope, unset variables, missing working directory, readable secret files |
 | Instructions and memory | Repeated statements, possible contradictions, paths that no longer exist, credentials in prompts, files that are cut off or never loaded, memory near its limit |
 | Skills | Same name twice, near-identical bodies, cut-off descriptions, invalid frontmatter, broken links, copies that drifted between profiles |
-| Claude (optional) | Missing or outdated CLI for the chosen model, conflicting environment, login pool strategy, which route bills what, prompt patterns that current models handle badly |
+| Claude (optional) | Missing or outdated CLI for the chosen model, conflicting environment, login pool strategy, which route bills what, requests for reasoning that models can refuse |
 
 The script finds candidates. The agent then reads the cited lines, dismisses false positives and looks
 for what a script can't see, such as vague or outdated rules.
@@ -45,7 +45,7 @@ delete them.
 ## Use without an agent
 
 ```bash
-cd ~/hygieia/skills/hygieia/scripts
+cd ~/hygieia/skills/hygieia/scripts           # needs ruamel.yaml, or use Hermes' Python
 python3 hygieia.py audit                      # all profiles; add --json or --profile NAME
 python3 hygieia.py apply plan.json            # preview; add --yes to apply
 python3 hygieia.py rollback                   # list changes; add an ID and --yes to undo
@@ -62,7 +62,7 @@ Nothing is scheduled until you run `schedule --yes`. It creates two native Herme
   and stays silent otherwise. It also tells you when the Hermes version changed, so you can ask for the
   upgrade check.
 - **Monthly research** starts an agent that compares your setup with current documentation and reports at
-  most five suggestions. It changes nothing.
+  most five suggestions. It is instructed to change nothing, and it uses tokens.
 
 ```bash
 hermes config set skills.config.hygieia.weekly "0 7 * * 5"   # any cron expression
@@ -70,22 +70,26 @@ hermes config set skills.config.hygieia.monthly ""           # empty turns a job
 hermes config set skills.config.hygieia.deliver telegram     # default: local
 ```
 
-Run `schedule --yes` again after changing a setting. It creates, edits or removes the jobs to match.
+Hermes notes that it doesn't recognize these keys and saves them anyway. Run `schedule --yes` again after
+changing a setting. It creates, edits or removes the jobs to match.
 
 ## Safety
 
-- `audit` only reads files. It never starts Hermes. For Claude subscription profiles it runs
-  `claude --version`.
-- Reports name files and lines. They never contain memory text, instructions or secret values. Of `.env`
-  it keeps only variable names, and it never opens `auth.json`.
+- `audit` only reads. It doesn't start Hermes, and for Claude subscription profiles it runs
+  `claude --version`. With `--new`, which the weekly job uses, it also asks for the Hermes version and
+  stores what it reported.
+- Reports name files and lines. They don't contain memory text, instructions or secret values. Of `.env`
+  the script keeps only variable names, and it never opens `auth.json`. Previews of `apply` do show the
+  text that would change.
 - `apply`, `rollback` and `schedule` preview by default.
-- A plan changes one profile. All changes succeed or all are undone, and applying a plan twice has no
-  further effect.
-- Every change stores a private backup first. Rollback restores files byte for byte, and refuses if
-  you edited them later.
-- It won't touch credentials, approvals, security settings, hooks, plugins, MCP servers, managed keys or
-  symlinked files.
-- Run from a named profile, it can't see other profiles.
+- A plan changes one profile, completely or not at all. Applying it twice has no further effect.
+- Every change stores a private backup first. Rollback restores files byte for byte, including
+  `config.yaml`, and refuses if you edited them later.
+- `apply` can edit `SOUL.md`, the two memory files, and a fixed list of settings that trade cost, speed
+  and context. Credentials, approvals, security settings, endpoints, hooks, plugins, MCP servers, the main
+  model, managed keys and symlinked files are refused.
+- Run from a named profile, it works on that profile only. This prevents mix-ups. It is not a sandbox:
+  an agent with terminal access can read whatever your user can.
 
 ## Design
 
@@ -109,7 +113,8 @@ one to `PROVIDER_CHECKS` in `hyg/providers.py`.
 
 - Duplicates and conflicts are matched by shared words. Paraphrases are missed, and some matches are wrong.
 - Project context is checked only for a profile's fixed `terminal.cwd`.
-- Not covered: external memory providers, plugin skills, project skills and remote config backends.
+- Not checked by the script: cron job prompts (the agent reads them), external memory providers, plugin
+  skills, project skills and remote config backends.
 - The report shows values you set. For built-in defaults use `hermes config get`.
 - The Claude version table is a snapshot. The monthly review checks whether it is outdated.
 - Terminal backends such as Docker or SSH can't see the Hermes home on the host.

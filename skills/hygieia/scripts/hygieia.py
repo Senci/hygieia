@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Hygieia: audit Hermes profiles, and apply or undo reviewed changes.
 
-`audit` only reads. `apply`, `rollback` and `schedule` preview unless given --yes.
+`audit` only reads; with --new it also remembers what it reported.
+`apply`, `rollback` and `schedule` preview unless given --yes.
 """
 
 from __future__ import annotations
@@ -82,7 +83,7 @@ def report_new(findings: list[audit.Finding], base: Path) -> str:
         parts.append(render(fresh))
     snapshot = {"hermes": current, "findings": sorted(finding.id for finding in findings)}
     changes.private_dir(path.parent)
-    changes.write_private(path, json.dumps(snapshot, indent=2) + "\n")
+    changes.write(path, json.dumps(snapshot, indent=2) + "\n")
     return "\n\n".join(parts)
 
 
@@ -111,30 +112,29 @@ def run_apply(args, active: home.Profile, profiles: list[home.Profile]) -> str:
     except ValueError:
         raise changes.ChangeError(f"{args.plan} is not a readable JSON file") from None
     prepared = changes.prepare(profiles, plan)
+    if prepared.applied_as:
+        return f"Already applied as {prepared.applied_as}. Nothing to do."
     text = changes.preview(prepared)
     if not prepared:
         return f"{text}\nNothing to do."
     if not args.yes:
-        return f"{text}\nPreview only. Add --yes to apply."
+        return f"{text}\nPreview only. Add --yes."
     change_id = changes.apply(prepared)
     return f"{text}\nApplied as {change_id}. Undo: rollback {change_id} --yes"
 
 
 def run_rollback(args, active: home.Profile, profiles: list[home.Profile]) -> str:
     if args.id:
-        text = changes.rollback(profiles, args.id, args.yes)
-        return text if args.yes else f"{text}\nPreview only. Add --yes to restore."
+        return changes.rollback(profiles, args.id, args.yes)
     lines = []
     for _, _, record in changes.history(profiles):
-        items = [item["file"] for item in record["files"]]
-        items += [item["key"] for item in record["config"]]
-        lines.append(f"{record['id']}  {record['status']}  {', '.join(items)}")
+        lines.append(f"{record['id']}  {record['status']}  {record['time']}")
+        lines += [f"    {c['what']}: {c['reason']}" for c in record["changes"]]
     return "\n".join(lines) or "No recorded changes."
 
 
 def run_schedule(args, active: home.Profile, profiles: list[home.Profile]) -> str:
-    text = schedule.schedule(active, args.yes)
-    return f"{text}\nPreview only. Add --yes to run." if text.startswith("Would") else text
+    return schedule.schedule(active, args.yes)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -159,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_argument("--yes", action="store_true", help="restore")
     sub.set_defaults(run=run_rollback)
 
-    sub = commands.add_parser("schedule", help="match cron jobs to skills.config.hygieia")
+    sub = commands.add_parser("schedule", help="match cron jobs to skills.config.hygieia.*")
     sub.add_argument("--yes", action="store_true", help="create, edit or remove jobs")
     sub.set_defaults(run=run_schedule)
 
@@ -171,11 +171,10 @@ def main(argv: list[str] | None = None) -> int:
     if not base.is_dir():
         print(f"No Hermes home at {base}", file=sys.stderr)
         return 2
-    _, name, profiles = home.discover(base)
-    active = next(profile for profile in profiles if profile.name == name)
     try:
+        active, profiles = home.discover(base)
         text = args.run(args, active, profiles)
-    except changes.ChangeError as exc:
+    except (changes.ChangeError, OSError) as exc:
         print(f"Refused: {exc}", file=sys.stderr)
         return 1
     if text:

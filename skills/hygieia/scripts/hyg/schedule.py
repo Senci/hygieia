@@ -6,7 +6,6 @@ turned up. The monthly job starts an agent with this skill, because research nee
 
 from __future__ import annotations
 
-import json
 import shlex
 from pathlib import Path
 
@@ -37,17 +36,9 @@ def settings(profile: Profile) -> dict[str, str]:
 
 def existing_jobs(profile: Profile) -> list[dict]:
     """All cron jobs. Refuses to guess, because a miss would create duplicates."""
-    path = profile.path / "cron" / "jobs.json"
-    if not path.exists():
-        return []
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-        jobs = data.get("jobs", []) if isinstance(data, dict) else data
-        if isinstance(jobs, dict):  # Hermes also accepts a mapping by ID
-            jobs = [{"id": key, **job} for key, job in jobs.items() if isinstance(job, dict)]
-        return [job for job in jobs if isinstance(job, dict) and job.get("id")]
-    except (OSError, ValueError, TypeError):
-        raise ChangeError("cron/jobs.json is unreadable; run `hermes cron doctor`") from None
+    if profile.jobs is None:
+        raise ChangeError("cron/jobs.json is unreadable; run `hermes cron doctor`")
+    return profile.jobs
 
 
 def wrapper(profile: Profile) -> str:
@@ -55,8 +46,12 @@ def wrapper(profile: Profile) -> str:
     argv = [str(SCRIPT), "audit", "--new", "--home", str(profile.path)]
     return (
         "# Written by Hygieia. Remove with: hygieia.py schedule, after emptying the setting.\n"
-        "import runpy\nimport sys\n\n"
+        "import os\nimport runpy\nimport sys\n\n"
         f"sys.argv = {argv!r}\n"
+        "if not os.path.isfile(sys.argv[0]):\n"
+        '    print("The Hygieia skill was removed or moved, so its weekly check did not run.")\n'
+        '    print("If you no longer want it: hermes cron list, then hermes cron remove ID")\n'
+        "    sys.exit()\n"
         'runpy.run_path(sys.argv[0], run_name="__main__")\n'
     )
 

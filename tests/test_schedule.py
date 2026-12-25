@@ -107,3 +107,11 @@ def test_extra_and_paused_jobs(home, run, hermes):
     settings(home, weekly="", monthly="")
     run("schedule", "--yes")
     assert jobs(home) == {}
+
+
+def test_the_weekly_job_explains_itself_after_an_uninstall(home, run, hermes):
+    run("schedule", "--yes")
+    script = home.root / "scripts" / "hygieia-weekly.py"
+    script.write_text(script.read_text().replace("hygieia.py'", "gone.py'", 1))
+    result = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)
+    assert result.returncode == 0 and "cron remove" in result.stdout and result.stderr == ""

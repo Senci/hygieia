@@ -4,7 +4,7 @@ Answers one question: has anything changed that makes this setup worse than it c
 is a good result. In a scheduled run, only report. Such a run also sees its own previous report: don't
 repeat items from it unless something about them changed.
 
-1. **Get the setup.** Run `audit --json`. Note the Hermes version (`hermes --version`), and each
+1. **Get the setup.** Run `audit`. Note the Hermes version (`hermes --version`), and each
    profile's provider and model. Read each profile's `SOUL.md` and project context files (in the
    folder from `hermes -p NAME config get terminal.cwd`), because the audit output doesn't include their text.
 2. **Read primary sources**, only for what is in use:

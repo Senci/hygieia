@@ -80,6 +80,10 @@ class Prepared:
         return not self.applied_as and bool(self.config or self.files)
 
 
+def one_line(text: Any) -> bool:
+    return isinstance(text, str) and bool(text.strip()) and text.isprintable()
+
+
 def digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -115,11 +119,10 @@ def prepare(profiles: list[Profile], plan: Any) -> Prepared:
         kind = "file" if "file" in keys else "config"
         if keys != {kind, "old", "new", "reason"} or not isinstance(change[kind], str):
             raise ChangeError(f"change {number}: needs file or config, and old, new and reason")
-        reason = change["reason"]
-        if not isinstance(reason, str) or not reason.strip() or not reason.isprintable():
+        if not one_line(change["reason"]):
             raise ChangeError(f"change {number}: reason must be one line of text")
         steps.append([kind, change[kind], change["old"], change["new"]])
-        summary.append({"what": change[kind], "reason": reason})
+        summary.append({"what": change[kind], "reason": change["reason"]})
     prepared = Prepared(profile, digest(json.dumps(steps, sort_keys=True)), summary)
     for _, _, record in history([profile]):
         if record.get("plan") != prepared.plan or record["status"] in ("undone", "rolled back"):
@@ -134,20 +137,30 @@ def prepare(profiles: list[Profile], plan: Any) -> Prepared:
                 f"this plan already ran as {record['id']}, and {', '.join(edited)} changed since. "
                 "Make a new plan for what is still missing"
             )
+    problems = []
     for number, (kind, name, old, new) in enumerate(steps, 1):
         try:
             (prepare_edit if kind == "file" else prepare_config)(prepared, name, old, new)
         except ChangeError as exc:
-            raise ChangeError(f"change {number}: {exc}") from None
+            problems.append(f"change {number}: {exc}")
+    if problems:
+        raise ChangeError("\n".join(problems))
     for label, (old, new) in prepared.files.items():
         if label in MEMORY_LIMITS:
-            entries = [entry.strip() for entry in new.split(ENTRY_DELIMITER)]
-            new = ENTRY_DELIMITER.join(entry for entry in entries if entry)
+            delimiter = like(old, ENTRY_DELIMITER)
+            entries = [entry.strip() for entry in new.split(delimiter)]
+            new = delimiter.join(entry for entry in entries if entry)
             prepared.files[label] = old, new
             limit = profile.limit(*MEMORY_LIMITS[label])
             if len(new) > max(limit, len(old)):
                 raise ChangeError(f"{label}: {len(new)} characters exceed the limit of {limit}")
     return prepared
+
+
+def like(text: str, value: str) -> str:
+    """`value` with Windows line endings, if that is what `text` uses throughout."""
+    windows = text.count("\n") == text.count("\r\n") > 0
+    return value.replace("\r\n", "\n").replace("\n", "\r\n") if windows else value
 
 
 def prepare_edit(prepared: Prepared, label: str, old: Any, new: Any) -> None:
@@ -161,6 +174,7 @@ def prepare_edit(prepared: Prepared, label: str, old: Any, new: Any) -> None:
         raise ChangeError("new contains characters that cannot be saved") from None
     path = target(prepared.profile, label)
     original, text = prepared.files.get(label) or (load(path),) * 2
+    old, new = like(original, old), like(original, new)
     if (found := text.count(old)) != 1:
         problem = "was not found" if not found else f"occurs {found} times; include more context"
         raise ChangeError(f"{label}: the text to replace {problem}")
@@ -216,6 +230,9 @@ def preview(prepared: Prepared) -> str:
     lines += [f"config {key}: {show(old)} -> {show(new)}" for key, old, new in prepared.config]
     for label, (old, new) in prepared.files.items():
         lines += diff(label, old, new)
+        limit = prepared.profile.limit(*MEMORY_LIMITS[label]) if label in MEMORY_LIMITS else None
+        size = f"{len(old.strip()):,} -> {len(new.strip()):,}"
+        lines.append(f"size   {label}: {size}{f' of {limit:,}' if limit else ''} characters")
     lines += [f"why    {change['what']}: {change['reason']}" for change in prepared.summary]
     return "\n".join(lines + [f"skip   {item}" for item in prepared.skipped])
 

@@ -429,7 +429,7 @@ def check_skills(p: Profile) -> Iterator[Finding]:
 
 def secret_lines(folder: Path) -> Iterator[tuple[str, int]]:
     """(file, line) of credentials in a skill's text files."""
-    for path in sorted(folder.rglob("*")):
+    for path in sorted(folder.rglob("*"), key=Path.as_posix):  # same order on Windows
         if path.suffix in SKILL_TEXT and path.is_file() and path.stat().st_size < 500_000:
             text = read_text(path)
             for number, line in enumerate(text.splitlines() if has_secret(text) else (), 1):

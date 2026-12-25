@@ -486,6 +486,8 @@ def test_nothing_is_said_about_a_drive_that_is_not_mounted(home, findings, monke
     assert findings() == {}
     (tmp_path / "disk").mkdir()
     monkeypatch.setattr("hyg.audit.DRIVES", re.compile(re.escape(str(tmp_path)) + r"/[^/]+"))
+    # Temporary folders are not scanned, and that is where tmp_path usually is.
+    monkeypatch.setattr("hyg.audit.LOCAL_PATH", re.compile(re.escape(str(tmp_path)) + r"/\S+"))
     home.write("SOUL.md", f"Media is in {tmp_path}/disk/films.\n")
     assert findings() == {}  # an empty mount point
     (tmp_path / "disk" / "music").mkdir()

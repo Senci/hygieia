@@ -1,14 +1,22 @@
 # Hygieia
 
-![Hygieia](docs/assets/cover.jpg)
+![Hygieia: the goddess of health feeds her snake while profiles pass through a check](docs/assets/cover.jpg)
 
-A maintenance skill for [Hermes Agent](https://github.com/NousResearch/hermes-agent). It audits every
-profile's (agent's) configuration, instructions, memory and skills, proposes a smaller and more consistent
-setup, and applies what you approve, with a backup and an undo.
+[![CI](https://img.shields.io/github/actions/workflow/status/Senci/hygieia/ci.yml?branch=main&label=CI&labelColor=1e1033&style=flat-square)](https://github.com/Senci/hygieia/actions/workflows/ci.yml)
+[![Hermes 1.1 or newer](https://img.shields.io/badge/Hermes-%3E=_1.1-8b5cf6?labelColor=1e1033&style=flat-square)](https://github.com/NousResearch/hermes-agent)
+[![MIT license](https://img.shields.io/badge/license-MIT-8b5cf6?labelColor=1e1033&style=flat-square)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/Senci/hygieia?labelColor=1e1033&color=8b5cf6&style=flat-square)](#star-history)
 
-Works with any model provider. Extra checks run for profiles that use Claude.
+**A maintenance skill for Hermes Agent: it audits every profile's configuration, instructions, memory and skills, and applies what you approve.**
 
-## What it finds
+> Hygieia is the Greek goddess of health, and the root of the word *hygiene*. Prompts need washing too.
+
+[Install](#install) | [Use](#use) | [Settings](#settings) | [How it works](#how-it-works) | [Safety](#safety-and-privacy) | [Troubleshooting](#limits-and-troubleshooting) | [Docs](#documentation) | [Development](#development)
+
+## What it does
+
+Hygieia proposes a smaller and more consistent setup. Nothing changes without your approval, and every change has a backup
+and an undo. It works with any model provider, with extra checks for profiles that use Claude.
 
 | Area | Findings |
 |---|---|
@@ -46,29 +54,32 @@ Needs Hermes 1.1 or newer. Python 3.11+ and ruamel.yaml come with Hermes.
 Install it in the default profile, because only that one can audit all profiles. The commands name it with
 `-p default`: without that, `hermes` uses the profile you last selected with `hermes profile use`.
 
-From a clone, which also lets several profiles share one copy:
+As a single copy, installed by Hermes:
 
-```bash
+```sh
+hermes -p default skills install Senci/hygieia/skills/hygieia
+```
+
+Or from a clone, which several profiles can share:
+
+```sh
 git clone https://github.com/Senci/hygieia ~/hygieia
 hermes -p default config get skills.external_dirs           # keep any folders already listed
 hermes -p default config set skills.external_dirs '["~/hygieia/skills"]'
 ```
 
-Or as a single copy, installed by Hermes:
+To uninstall, first [turn the schedules off](#settings), then run `hermes -p default skills uninstall hygieia` or remove
+the folder from `skills.external_dirs`. Backups stay in `hygieia/` inside each profile's home until you delete them.
 
-```bash
-hermes -p default skills install Senci/hygieia/skills/hygieia
-```
+## Use
 
-Start a new session in the default profile, then ask: *"Audit my Hermes setup."*
+Start a new session in the default profile and ask:
 
-To uninstall, first turn the schedules off (below), then run `hermes -p default skills uninstall hygieia` or remove
-the folder from `skills.external_dirs`. Backups stay in `hygieia/` inside each profile's home until you
-delete them.
+> Audit my Hermes setup.
 
-## Use without an agent
+The agent shows a plan before it changes anything. The script also works without an agent:
 
-```bash
+```sh
 cd ~/hygieia/skills/hygieia/scripts           # any Python 3.11+; it borrows ruamel.yaml from Hermes
 python3 hygieia.py audit                      # all profiles; or --profile NAME
 python3 hygieia.py audit --json > before.json # save it, and later see what changed: audit --since before.json
@@ -81,30 +92,56 @@ python3 hygieia.py schedule                   # preview; add --yes to create the
 
 The plan format is in [optimize.md](skills/hygieia/references/optimize.md).
 
-## Scheduled reviews
+## Settings
 
-Nothing is scheduled until you run `schedule --yes`. It creates two native Hermes cron jobs, which run while
-the Hermes gateway runs:
+The settings control two optional reviews. Nothing is scheduled until you run `schedule --yes`. It creates native Hermes
+cron jobs, which run while the Hermes gateway runs.
 
-- **Weekly hygiene** runs the audit without a model, so it costs no tokens. The first report lists everything you
-  haven't dismissed, later ones only what is new, and otherwise it stays silent. It also tells you when the Hermes version
-  changed, so you can ask for the upgrade check.
-- **Monthly research** starts an agent that compares your setup with current documentation and reports at
-  most five suggestions. It is instructed to change nothing, and it uses tokens.
+| Key in `skills.config.hygieia` | Default | Meaning |
+|---|---|---|
+| `weekly` | `0 9 * * 1` | the audit without a model, so it costs no tokens. After the first report it mentions only what is new, or that the Hermes version changed |
+| `monthly` | `0 10 1 * *` | an agent compares your setup with current documentation and makes at most five suggestions. It is told to change nothing, and it uses tokens |
+| `deliver` | `local` | `local` saves reports to a file. `bot-chat` costs one agent turn per report. A messenger must be connected first |
 
-```bash
-hermes -p default config set skills.config.hygieia.weekly "0 7 * * 5"   # five-field cron expression
-hermes -p default config set skills.config.hygieia.monthly ""           # empty turns a job off
-hermes -p default config set skills.config.hygieia.deliver bot-chat     # default: local
+The times are five-field cron expressions, and an empty value turns a job off:
+
+```sh
+hermes -p default config set skills.config.hygieia.weekly "0 7 * * 5"
+hermes -p default config set skills.config.hygieia.monthly ""
 ```
 
-`local` only saves reports to a file. `bot-chat` costs one agent turn per report, and a messenger needs to be
-connected first. The Desktop Inbox doesn't work here, because Hermes refuses it for jobs without a model.
+Hermes notes that it doesn't recognize these keys and saves them anyway. Run `schedule --yes` again after a change. The
+Desktop Inbox doesn't work here, because Hermes refuses it for jobs without a model.
 
-Hermes notes that it doesn't recognize these keys and saves them anyway. Run `schedule --yes` again after
-changing a setting. It creates, edits or removes the jobs to match.
+## How it works
 
-## Safety
+```mermaid
+flowchart LR
+  A["Script finds<br/>candidates"] --> B["Agent reads<br/>and judges"]
+  B --> C["Plan"]
+  C -- "you approve" --> D["Backup, then apply"]
+  D --> E["Rollback<br/>any time"]
+```
+
+It could have been something else:
+
+| Option | Why not |
+|---|---|
+| Plugin or MCP server | Adds tool schemas to every prompt, which is the bloat this is meant to reduce |
+| Prompt-only skill | Results vary between runs, and every audit costs tokens |
+| Standalone CLI package | Another install and dependency set; can't judge meaning |
+| Importing Hermes internals | Breaks between releases |
+| Calling `hermes` for the audit | Its commands write caches and logs, and can edit `config.yaml` in a new home |
+
+So Hygieia is one skill: short instructions, references that load only when needed, and a small script
+whose only dependency, ruamel.yaml, Hermes already includes. It leaves to Hermes what Hermes already does: skill
+edits and archiving (`skill_manage`, `hermes curator`), config writes (`hermes config`), scheduling
+(`hermes cron`), health checks (`hermes doctor`) and full backups (`hermes backup`).
+
+To add a check, write a generator in `hyg/audit.py` and add it to `CHECKS`. For another provider, add
+one to `PROVIDER_CHECKS` in `hyg/providers.py`.
+
+## Safety and privacy
 
 - `audit` only reads. It doesn't start Hermes, and for Claude subscription profiles it runs
   `claude --version`. With `--new`, which the weekly job uses, it also asks for the Hermes version and
@@ -127,25 +164,7 @@ changing a setting. It creates, edits or removes the jobs to match.
 - Run from a named profile, it works on that profile only. This prevents mix-ups. It is not a sandbox:
   an agent with terminal access can read whatever your user can.
 
-## Design
-
-| Option | Why not |
-|---|---|
-| Plugin or MCP server | Adds tool schemas to every prompt, which is the bloat this is meant to reduce |
-| Prompt-only skill | Results vary between runs, and every audit costs tokens |
-| Standalone CLI package | Another install and dependency set; can't judge meaning |
-| Importing Hermes internals | Breaks between releases |
-| Calling `hermes` for the audit | Its commands write caches and logs, and can edit `config.yaml` in a new home |
-
-So Hygieia is one skill: short instructions, references that load only when needed, and a small script
-whose only dependency, ruamel.yaml, Hermes already includes. It leaves to Hermes what Hermes already does: skill
-edits and archiving (`skill_manage`, `hermes curator`), config writes (`hermes config`), scheduling
-(`hermes cron`), health checks (`hermes doctor`) and full backups (`hermes backup`).
-
-To add a check, write a generator in `hyg/audit.py` and add it to `CHECKS`. For another provider, add
-one to `PROVIDER_CHECKS` in `hyg/providers.py`.
-
-## Limitations
+## Limits and troubleshooting
 
 - Duplicates and conflicts are matched by shared words. Paraphrases are missed, and some matches are wrong.
 - Project instructions are checked for a profile's fixed `terminal.cwd`, or the folder given with `--cwd`.
@@ -157,15 +176,51 @@ one to `PROVIDER_CHECKS` in `hyg/providers.py`.
 - The Claude version table is a snapshot. The monthly review checks whether it is outdated.
 - Terminal backends such as Docker or SSH can't see the Hermes home on the host.
 
+## Documentation
+
+| Document | Read this when you want to |
+|---|---|
+| [SKILL.md](skills/hygieia/SKILL.md) | see exactly what the agent is told |
+| [optimize.md](skills/hygieia/references/optimize.md) | write or read a plan |
+| [precedence.md](skills/hygieia/references/precedence.md) | know which setting or instruction wins |
+| [upgrade.md](skills/hygieia/references/upgrade.md) | check a setup around a Hermes upgrade |
+| [claude-code.md](skills/hygieia/references/claude-code.md) | understand the extra checks for Claude |
+| [research.md](skills/hygieia/references/research.md) | see what the monthly review does |
+
 ## Development
 
-```bash
+```sh
 python3 -m venv .venv && . .venv/bin/activate
 pip install -r requirements-dev.txt
 ruff check . && ruff format --check . && pytest
 HYGIEIA_REAL_HERMES=1 pytest tests/test_real_hermes.py   # uses the installed hermes in a throwaway home
 ```
 
+## The family
+
+Seven projects for [Hermes Agent](https://github.com/NousResearch/hermes-agent), one purple aesthetic.
+
+| Project | What it does |
+|---|---|
+| [Kanban Graph](https://github.com/Senci/hermes-kanban-graph) | Live dependency graph of your kanban boards |
+| [Logbuch](https://github.com/Senci/hermes-logbuch) | Your sessions, ranked by value, with a weekly digest |
+| [Mergeable](https://github.com/Senci/hermes-mergeable) | GitLab merge requests and Renovate audits |
+| [Lavish Status](https://github.com/Senci/hermes-lavish-status) | Status bar badge for reviews that wait on you |
+| [Epeios](https://github.com/Senci/hermes-epeios) | Turns ideas into tested Svelte apps |
+| [Pyrakmon](https://github.com/Senci/pyrakmon) | SVG drawing and laser preparation |
+| **Hygieia** (you are here) | Audits and trims a Hermes setup |
+
+## Star history
+
+One chart for the whole family. A star moves the line.
+
+<a href="https://star-history.com/#Senci/hermes-kanban-graph&Senci/hermes-logbuch&Senci/hermes-mergeable&Senci/hermes-lavish-status&Senci/hermes-epeios&Senci/pyrakmon&Senci/hygieia&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=Senci/hermes-kanban-graph,Senci/hermes-logbuch,Senci/hermes-mergeable,Senci/hermes-lavish-status,Senci/hermes-epeios,Senci/pyrakmon,Senci/hygieia&type=Date&theme=dark">
+    <img alt="Star history of the seven projects" src="https://api.star-history.com/svg?repos=Senci/hermes-kanban-graph,Senci/hermes-logbuch,Senci/hermes-mergeable,Senci/hermes-lavish-status,Senci/hermes-epeios,Senci/pyrakmon,Senci/hygieia&type=Date">
+  </picture>
+</a>
+
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE).
